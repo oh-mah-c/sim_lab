@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -8,6 +9,7 @@
 #include <vector>
 #include "Causal.hpp"
 #include "Types.hpp"
+#include "Sensor.hpp"
 
 namespace simlab {
 
@@ -277,6 +279,27 @@ struct AgentMind {
     std::deque<WitnessedAct> recent_witnessed;
     std::map<std::string, std::int64_t> sublimation_relief;
     std::int64_t ostracism_accum = 0;             // Euclid remainder (LOD)
+    std::int64_t political_accum = 0;             // defer/grievance Euclid remainder (LOD)
+    std::int64_t myth_accum = 0;                  // mythogenesis Euclid remainder (LOD)
+    std::int64_t doctrine_accum = 0;              // oral-tradition Euclid remainder (LOD)
+    // Tribal doctrines/taboos (oral tradition): up to kMaxDoctrines slots
+    // seeded by witnessed catastrophes and shared mouth-to-ear across
+    // generations. generation depth = retellings survived; valence sign =
+    // taboo (-) vs reverence (+). Agent knowledge only — never World Truth.
+    struct DoctrineSlot {
+        std::uint8_t trig_kind = 0;   // 0 prop-threshold | 1 material | 2 synth | 3 kind-name
+        PropId trig_prop = kNoProp;  // kind 0: entity/material prop to test
+        std::int64_t trig_thr = 0;    // kind 0: minimum prop value that triggers
+        std::uint64_t trig_id = 0;    // kind 1: MaterialId | kind 2: synth_id | kind 3: fnv(kind_name)
+        std::string trig_text;        // kind 3 only: raw kind_name (audit/display)
+        int verb = -1;                // biased verb index (-1 = any verb on the target)
+        std::int64_t valence = 0;     // -1000 taboo .. +1000 reverence
+        std::int64_t depth = 0;       // oral generations survived
+        std::uint64_t seed = 0;       // origin hash (drift perturbation salt)
+        std::uint64_t last_tick = 0;
+    };
+    static constexpr std::size_t kMaxDoctrines = 4;
+    std::vector<DoctrineSlot> doctrines;
     std::deque<Observation> observations;          // FIFO, capped
     std::map<std::string, Belief> beliefs;
     std::map<std::string, DiscoveryRecord> discoveries;  // §11.5 records
@@ -325,6 +348,20 @@ std::size_t perceive(World& w, EntityId npc);
 // (d) yield beliefs for every entity the event spawned.
 void learn_from_event(World& w, EntityId npc, std::uint64_t event_id);
 
+// Phase 19 — emergent mathematics & quantitative laws (agent knowledge
+// only; never World Truth). Each language_id hashes to a base in
+// {8,10,12,20} and a glyph style; math_render writes a value positionally
+// with indigenous glyphs — never an Arabic digit.
+std::int64_t math_base_of(std::int64_t lang, std::uint64_t seed);
+std::string math_render(std::int64_t lang, std::int64_t value,
+                        std::uint64_t seed);
+// Treatise payload: "M|tier|conf" / "P|domain|conf" / "Q|domain|param|conf"
+// lines appended to an inscription's text; the read parser imports them
+// as halved-confidence claims.
+std::string quantum_tables(const AgentMind& mind);
+// Planner lookup: proven parameter of `qlaw:<domain>:p<v>`, or -1.
+std::int64_t qlaw_param(const AgentMind& mind, const char* domain);
+
 // Witness learning (TODO §10.1/§12.4 boundary): an agent that could see the
 // event learns the verb and WEAK outcome/yield evidence (self=false). The
 // world does not care who watched — only that knowledge has a source.
@@ -335,7 +372,7 @@ void witness_from_event(World& w, EntityId npc, const CausalEvent& ev);
 // engrams initialise from emotional_charge (imprint vs base); existing
 // ones rehearse (clarity refresh + throttled stability doubling).
 void upsert_memory(AgentMind& mind, EntityId eid,
-                   const AgentMind::MemorySnapshot& snap,
+                   AgentMind::MemorySnapshot snap,
                    std::int64_t emotional_charge, const MindParams& p);
 // Semantic drift: retrieval-time blur. Below detail_blur_threshold the
 // remembered position jitters by a deterministic hash of
@@ -416,4 +453,170 @@ void social_from_event(World& w, EntityId actor,
                        const std::vector<EntityId>& targets,
                        const CausalEvent& ev);
 
+
+// Phase 12.2: inductive economy — all valuations are SUBJUCTIVE (viewer
+// needs, pa:<mat> abundance beliefs, community monetary consensus, material
+// physics). No price table exists anywhere.
+
+std::int64_t econ_abundance(const AgentMind* m, MaterialId mat);
+std::int64_t econ_consensus(const World& w, EntityId viewer, MaterialId mat);
+std::int64_t econ_use_value(const World& w, EntityId viewer, MaterialId mat);
+std::int64_t econ_exchange_value(const World& w, EntityId viewer,
+                                 MaterialId mat);
+std::int64_t econ_total_value(const World& w, EntityId viewer,
+                              MaterialId mat);
+// get-qty of `get` a fair trade demands for `give_qty` of `give`.
+std::int64_t econ_required_qty(const World& w, EntityId viewer,
+                               MaterialId give, std::int64_t give_qty,
+                               MaterialId get);
+EntityId econ_held_stack(const World& w, EntityId agent, MaterialId mat,
+                         std::int64_t need);
+bool econ_is_store_of_value(const World& w, MaterialId mat);
+// Returns the updated consensus text after a store-of-value trade
+// (pure function — predict commits it as a StateChange).
+std::string econ_consensus_bump_text(const std::string& cur,
+                                     MaterialId mat, std::int64_t qty);
+void econ_from_event(World& w, EntityId actor,
+                     const std::vector<EntityId>& targets,
+                     const CausalEvent& ev);
+std::int64_t econ_aptitude_bonus(const World& w, EntityId npc,
+                                 const AgentMind& mind,
+                                 const InteractionContext& c);
+
+// ---- Phase 12.3: political & legal base --------------------------------------
+// Communal political state lives on the `language` registry entity as text
+// ledgers (norm_table / ostracism_table), mirroring monetary_consensus.
+// Personal political state (defer_to:<id>, grievance) lives in beliefs —
+// both serialize with the mind and decay LOD-exact inside political_drift.
+EntityId pol_community_of(const World& w, EntityId agent);
+PropId pol_pid(const World& w, const char* name);
+std::int64_t pol_prop(const World& w, const Entity& e, const char* name,
+                      std::int64_t fallback);
+std::int64_t pol_legitimacy(const World& w, EntityId agent);   // absent = 500
+std::int64_t pol_coercive(const World& w, EntityId agent);     // computed
+std::int64_t pol_grievance(const AgentMind* m);                // belief, 0..1000
+std::int64_t pol_pool(const World& w, EntityId agent);         // prop, 0..1e9
+std::int64_t pol_norm_aversion(const World& w, EntityId viewer,
+                               const std::string& action);     // 0..1000
+std::int64_t pol_ostracism(const World& w, EntityId viewer,
+                           EntityId agent);                    // 0..1000
+std::int64_t pol_defer_conf(const AgentMind& m, EntityId leader);
+// recompute one mind's defer_to:<top> belief toward the community's most
+// influential member (legitimacy vs coercion weighted by empathy/fear).
+void pol_update_defer(World& w, EntityId mind_id);
+// does `agent` currently hold the community's defer mandate? (top count)
+bool pol_holds_mandate(const World& w, EntityId agent);
+// strongest communal taboo: fills action key + aversion permille (0..1000).
+bool pol_dominant_norm(const World& w, EntityId viewer,
+                       std::string* action, std::int64_t* aversion);
+std::string pol_table_bump_text(const std::string& cur,
+                                const std::string& key,
+                                std::int64_t delta_permille);
+std::int64_t pol_table_get(const std::string& cur,
+                           const std::string& key);
+std::int64_t pol_defer_count(const World& w, EntityId leader);
+void political_from_event(World& w, EntityId actor,
+                          const std::vector<EntityId>& targets,
+                          const CausalEvent& ev);
+
+
+// ---- Phase 12.4: architecture & settlement ---------------------------------
+PropId arch_pid(const World& w, const char* name);
+std::int64_t arch_prop(const World& w, const Entity& e, const char* name,
+                       std::int64_t fallback);
+EntityId arch_enclosure_at(const World& w, Vec2 pos);
+EntityId arch_owner_of(const World& w, EntityId enc);
+std::int64_t arch_complexity(const World& w, EntityId enc);
+std::string arch_function(const World& w, EntityId enc);
+std::int64_t arch_utility_bonus(const World& w, EntityId npc,
+                                const std::string& action);
+void arch_from_event(World& w, EntityId actor,
+                     const std::vector<EntityId>& targets,
+                     const CausalEvent& ev);
+
+// ---- Phase 12.5: myth, oral literature, ritual & diplomacy -------------------
+// Causal mythogenesis: unexplained shocks (tested-but-unverified discoveries
+// with emotional charge) crystallize into sacred:<key> beliefs for minds
+// with high agency_attribution_bias; the first crossing spawns a
+// semantic_concept carrying a seed-derived agent name + derived appeasement.
+void myth_from_event(World& w, EntityId actor,
+                     const std::vector<EntityId>& targets,
+                     const CausalEvent& ev);
+// Meter of an oral tradition: permille of adjacent syllable-length matches
+// plus shared onsets across the entries naming one concept. Pure function of
+// phoneme_seeds — deterministic, no stored verse.
+std::int64_t oral_cadence_of(const World& w, EntityId entry);
+// Inter-community trust ledger on `language` entities: diplo_table text
+// "peer:trust[:ft][:host];" — trust -1000..+1000 always stored as a number;
+// `ft` set only by a treaty (lapses below trust 0), `host` <=> trust <= -600.
+struct DiploEntry { std::int64_t peer = 0, trust = 0;
+                    bool free_trade = false, hostile = false; };
+std::vector<DiploEntry> diplo_parse(const std::string& table);
+std::string diplo_render(const std::vector<DiploEntry>& v);
+std::string diplo_bump(const std::string& table, std::int64_t peer,
+                       std::int64_t delta);
+std::string diplo_mark_trade(const std::string& table, std::int64_t peer);
+std::int64_t diplo_trust(const World& w, std::int64_t lang_a,
+                         std::int64_t lang_b);
+bool diplo_free_trade(const World& w, std::int64_t lang_a,
+                      std::int64_t lang_b);
+bool diplo_hostile(const World& w, std::int64_t lang_a,
+                   std::int64_t lang_b);
+
+// ---- Phase 12.6: warfare cognition ------------------------------------------------
+// Post-event hook: wounds tagged "victim=<id> mech=<m>" raise the victim's
+// (and nearby same-tongue kin's) `weapon_counter:<m>` and `armor_tech_bias`
+// beliefs (emergent arms race); war_target changes write `war:<tongue>`;
+// a "PEACE enc=.. to=.." treaty moves `owns:<enc>` and ends war beliefs.
+void war_from_event(World& w, EntityId actor, const std::vector<EntityId>& targets,
+                    const CausalEvent& ev);
+// Planner bonus from those beliefs: armor (don/assemble), antidotes (treat),
+// counter-ranged (launch, elastic assemblies). 0 for a mind never hurt.
+std::int64_t arms_race_bonus(const World& w, const AgentMind& m,
+                             const InteractionContext& c);
+
+// ---- Emergent culture, archaeology & tribal mythology -----------------------
+// EngravedEngram: one distilled high-charge brain transition carved onto an
+// InscribedArtifact. wh/w1h/y are the CL-1 replay payload (WM hidden,
+// worker hidden, label vector) — enough for brain_assimilate() to replay
+// the ancestor's experience through the reader's own world model.
+struct EngramPayload {
+    int verb = -1;                                    // sensor_verb_table index
+    std::uint64_t charge = 0, sigma = 0;              // valence / surprise 0..1000
+    std::uint64_t focus = 0;                          // EntityId the act targeted (0 = none)
+    std::uint64_t synth = 0;                          // synthesized_id recipe (0 = none)
+    std::array<std::int8_t, 96> wh{};                 // WM layer-1 activation
+    std::array<std::int8_t, 64> w1h{};                // worker hidden
+    std::array<std::int8_t, kLabelChannels> y{};      // outcome label vector
+};
+// Codec for the `artifact_engrams` text prop on Inscription entities:
+// up to 4 lines "E|verb|charge|sigma|focus|synth|whHex|w1hHex|yHex".
+std::string engram_encode(const EngramPayload& p);
+std::vector<EngramPayload> engram_decode(const std::string& blob);
+// Language kinship in permille (same popcount-xor rule as sensor ch66):
+// 1000 identical tongue .. 0 fully foreign / speechless.
+std::int64_t tongue_kinship(std::int64_t lang_a, std::int64_t lang_b);
+// Does `e` satisfy a doctrine trigger? Pure World-Truth read.
+bool doctrine_trigger_hits(const World& w, const Entity& e,
+                           const AgentMind::DoctrineSlot& d);
+// Soft additive score bias for one (verb,target) candidate inside
+// brain_decide — valence/4 scaled down by panic; 0 when hunger > 900
+// (acute starvation overrides taboo and reverence alike).
+std::int64_t doctrine_bias_for(const World& w, const AgentMind& mind,
+                               const Entity& actor, int verb,
+                               const Entity* target);
+// Post-commit hook: massive witnessed events seed DoctrineSlots
+// (detonation -> fire taboo, toxin cure -> sacred elixir, ...).
+void doctrine_from_event(World& w, EntityId npc, const CausalEvent& ev);
+// Batch-exact oral transmission: calm kin within earshot share their
+// strongest DoctrineSlot; the copy gains generation_depth and a
+// deterministic +-5% valence perturbation (telephone-game drift).
+void doctrine_drift(std::int64_t n, World& w);
+// Deterministic myth-record line for tribal_mythology.txt (viewer-side
+// Qwen cataloger consumes the same fields for its prompt).
+std::string myth_record_line(const AgentMind::DoctrineSlot& d,
+                             std::int64_t lang, const std::string& title,
+                             const std::string& scripture);
+
 }  // namespace simlab
+

@@ -8,6 +8,7 @@
 #
 # integrity 0..1000: structural soundness; reaching 0 destroys the entity.
 
+
 material dry_wood
   hardness 350
   brittleness 650
@@ -33,9 +34,17 @@ material dry_wood
   residue_share 250
   inscription_durability 150
   carving_hardness_req 150
+  load_bearing_strength 500
+  max_span 900
+  thermal_insulation 550
+  weather_resistance 400
 
   absorbency 400
   contamination 200
+  intrinsic_scarcity 250
+  portability_score 450
+  spoilage_rate 150
+
 material hardwood
   hardness 500
   brittleness 400
@@ -61,9 +70,19 @@ material hardwood
   residue_share 250
   inscription_durability 250
   carving_hardness_req 250
+  load_bearing_strength 650
+  max_span 1200
+  thermal_insulation 600
+  weather_resistance 550
+  blunt_mass 350
+  elasticity 650
 
   absorbency 300
   contamination 250
+  intrinsic_scarcity 250
+  portability_score 500
+  spoilage_rate 100
+
 material stone
   hardness 800
   brittleness 300
@@ -87,8 +106,17 @@ material stone
   length 0
   inscription_durability 900
   carving_hardness_req 700
+  load_bearing_strength 900
+  max_span 300
+  thermal_insulation 250
+  weather_resistance 950
+  blunt_mass 600
 
   contamination 300
+  intrinsic_scarcity 300
+  portability_score 150
+  spoilage_rate 0
+
 material flint
   hardness 950
   brittleness 850
@@ -112,8 +140,17 @@ material flint
   length 0
   inscription_durability 800
   carving_hardness_req 750
+  load_bearing_strength 600
+  max_span 150
+  thermal_insulation 200
+  weather_resistance 800
+  edge_sharpness 850
 
   contamination 350
+  intrinsic_scarcity 450
+  portability_score 650
+  spoilage_rate 0
+
 material obsidian
   hardness 980
   brittleness 900
@@ -137,9 +174,18 @@ material obsidian
   length 0
   inscription_durability 750
   carving_hardness_req 800
+  load_bearing_strength 500
+  max_span 120
+  thermal_insulation 150
+  weather_resistance 750
+  edge_sharpness 950
 
 # ---- raw substances (natural occurrences yield these before processing) ------
   contamination 400
+  intrinsic_scarcity 600
+  portability_score 550
+  spoilage_rate 0
+
 material copper_ore
   hardness 600
   brittleness 500
@@ -162,6 +208,13 @@ material copper_ore
   contamination 500
   inscription_durability 750
   carving_hardness_req 500
+  intrinsic_scarcity 500
+  portability_score 550
+  spoilage_rate 0
+
+  smelt_temp 10000
+  ore_tag copper
+  smelt_yield 800
 material iron_ore
   hardness 700
   brittleness 450
@@ -184,6 +237,13 @@ material iron_ore
   carving_hardness_req 550
 
   contamination 600
+  intrinsic_scarcity 550
+  portability_score 500
+  spoilage_rate 0
+
+  smelt_temp 15500
+  ore_tag iron
+  smelt_yield 750
 material host_rock
   hardness 750
   brittleness 350
@@ -198,11 +258,19 @@ material host_rock
   sight_range 0
   speed 0
   opacity 1000
+  load_bearing_strength 850
+  max_span 200
+  thermal_insulation 220
+  weather_resistance 900
 
 # ---- geological materials (lithology: 1=igneous 2=sedimentary 3=metamorphic) --
   contamination 400
   inscription_durability 850
   carving_hardness_req 650
+  intrinsic_scarcity 150
+  portability_score 100
+  spoilage_rate 0
+
 material granite
   hardness 900
   brittleness 250
@@ -220,8 +288,17 @@ material granite
   lithology 1
   inscription_durability 950
   carving_hardness_req 800
+  load_bearing_strength 950
+  max_span 250
+  thermal_insulation 300
+  weather_resistance 980
+  blunt_mass 700
 
   contamination 300
+  intrinsic_scarcity 250
+  portability_score 120
+  spoilage_rate 0
+
 material basalt
   hardness 950
   brittleness 300
@@ -237,8 +314,16 @@ material basalt
   speed 0
   opacity 1000
   lithology 1
+  load_bearing_strength 900
+  max_span 300
+  thermal_insulation 280
+  weather_resistance 970
 
   contamination 350
+  intrinsic_scarcity 250
+  portability_score 150
+  spoilage_rate 0
+
 material sandstone
   hardness 650
   brittleness 500
@@ -254,8 +339,16 @@ material sandstone
   speed 0
   opacity 1000
   lithology 2
+  load_bearing_strength 700
+  max_span 350
+  thermal_insulation 350
+  weather_resistance 700
 
   contamination 450
+  intrinsic_scarcity 200
+  portability_score 140
+  spoilage_rate 0
+
 material limestone
   hardness 800
   brittleness 400
@@ -271,8 +364,16 @@ material limestone
   speed 0
   opacity 1000
   lithology 2
+  load_bearing_strength 800
+  max_span 400
+  thermal_insulation 320
+  weather_resistance 800
 
   contamination 400
+  intrinsic_scarcity 200
+  portability_score 160
+  spoilage_rate 0
+
 material shale
   hardness 500
   brittleness 600
@@ -288,8 +389,16 @@ material shale
   speed 0
   opacity 1000
   lithology 2
+  load_bearing_strength 550
+  max_span 250
+  thermal_insulation 300
+  weather_resistance 600
 
   contamination 500
+  intrinsic_scarcity 200
+  portability_score 130
+  spoilage_rate 0
+
 material marble
   hardness 850
   brittleness 350
@@ -307,9 +416,17 @@ material marble
   lithology 3
   inscription_durability 850
   carving_hardness_req 650
+  load_bearing_strength 850
+  max_span 500
+  thermal_insulation 350
+  weather_resistance 850
 
 # ---- soils (top stratum; type follows parent rock + climate) -------------------
   contamination 350
+  intrinsic_scarcity 400
+  portability_score 150
+  spoilage_rate 0
+
 material soil_sand
   burial_medium 700
   hardness 150
@@ -328,9 +445,17 @@ material soil_sand
   speed 0
   opacity 1000
   soil_texture 1
+  load_bearing_strength 250
+  max_span 0
+  thermal_insulation 350
+  weather_resistance 250
 
   contamination 800
   absorbency 500
+  intrinsic_scarcity 120
+  portability_score 250
+  spoilage_rate 0
+
 material soil_loam
   burial_medium 700
   hardness 200
@@ -349,9 +474,17 @@ material soil_loam
   speed 0
   opacity 1000
   soil_texture 2
+  load_bearing_strength 350
+  max_span 0
+  thermal_insulation 650
+  weather_resistance 300
 
   contamination 800
   absorbency 500
+  intrinsic_scarcity 150
+  portability_score 300
+  spoilage_rate 0
+
 material soil_clay
   burial_medium 700
   hardness 250
@@ -373,10 +506,18 @@ material soil_clay
   inscription_durability 600
   carving_hardness_req 400
   portable_surface 1000
+  load_bearing_strength 500
+  max_span 0
+  thermal_insulation 550
+  weather_resistance 650
 
 # ---- organic / energy substances ----------------------------------------------
   contamination 800
   absorbency 500
+  intrinsic_scarcity 180
+  portability_score 350
+  spoilage_rate 0
+
 material coal
   hardness 250
   brittleness 700
@@ -396,8 +537,16 @@ material coal
   geom_len 80
   geom_wid 80
   geom_thk 80
+  load_bearing_strength 650
+  max_span 250
+  thermal_insulation 150
+  weather_resistance 700
 
   contamination 600
+  intrinsic_scarcity 500
+  portability_score 650
+  spoilage_rate 120
+
 material gold_placer
   hardness 400
   brittleness 550
@@ -419,6 +568,10 @@ material gold_placer
 
 # Quartz-hosted gold: hydrothermal vein fill (forms along faults, see deposits.txt).
   contamination 700
+  intrinsic_scarcity 900
+  portability_score 900
+  spoilage_rate 0
+
 material gold_quartz
   hardness 700
   brittleness 450
@@ -442,6 +595,10 @@ material gold_quartz
 
 # Animal body (fauna species in species.txt are made of it).
   contamination 500
+  intrinsic_scarcity 900
+  portability_score 700
+  spoilage_rate 0
+
 material flesh
   sterilization_temp 700
   cremation_temp 6000
@@ -472,6 +629,10 @@ material flesh
 # ---- processed / fuel / waste materials (Phase 3 processing outputs) ----------
   contamination 300
   absorbency 200
+  intrinsic_scarcity 300
+  portability_score 600
+  spoilage_rate 850
+
 material copper_metal
   hardness 700
   brittleness 300
@@ -493,8 +654,22 @@ material copper_metal
   geom_thk 60
   inscription_durability 700
   carving_hardness_req 500
+  load_bearing_strength 600
+  max_span 600
+  thermal_insulation 350
+  weather_resistance 800
+  edge_sharpness 600
+  blunt_mass 500
+  armor_penetration_resist 600
 
   contamination 250
+  intrinsic_scarcity 800
+  portability_score 850
+  spoilage_rate 0
+
+  smelt_temp 1080
+  malleability 500
+  smelt_yield 900
 material charcoal
   antimicrobial 550
   hardness 100
@@ -517,12 +692,20 @@ material charcoal
   geom_thk 60
   inscription_durability 300
   carving_hardness_req 200
+  load_bearing_strength 200
+  max_span 0
+  thermal_insulation 150
+  weather_resistance 500
 
   mutagenic 250
 
   antiseptic 600
   absorbency 700
   contamination 100
+  intrinsic_scarcity 600
+  portability_score 750
+  spoilage_rate 80
+
 material slag
   hardness 800
   brittleness 200
@@ -541,8 +724,16 @@ material slag
   geom_len 80
   geom_wid 80
   geom_thk 80
+  load_bearing_strength 700
+  max_span 200
+  thermal_insulation 200
+  weather_resistance 700
 
   contamination 600
+  intrinsic_scarcity 150
+  portability_score 500
+  spoilage_rate 0
+
 material iron_blade
   hardness 900
   brittleness 200
@@ -560,10 +751,19 @@ material iron_blade
   tensile 850
   inscription_durability 800
   carving_hardness_req 600
+  load_bearing_strength 800
+  max_span 700
+  thermal_insulation 300
+  weather_resistance 850
+  edge_sharpness 900
 
 # ---- forageable wild food (physiology: nutrition/hydration are World Truth --
 # agents must discover edibility by consuming or by witness, never by lookup)
   contamination 200
+  intrinsic_scarcity 750
+  portability_score 800
+  spoilage_rate 0
+
 material wild_berries
   hardness 50
   brittleness 900
@@ -593,6 +793,44 @@ material wild_berries
 # integrity. Learned the hard way: taste-test, death, witnessed taboo.
   antiseptic 300
   contamination 150
+  intrinsic_scarcity 450
+  portability_score 700
+  spoilage_rate 800
+
+# alkaline purgative moss: negative toxicity = antidote. Eating it scrubs
+# toxin_load (spec 1.2) instead of poisoning — no "antidote" class, just a
+# material whose toxicity prop happens to point the other way.
+material purifying_moss
+  hardness 50
+  brittleness 900
+  mass 100
+  density 800000
+  integrity 200
+  decay_rate 200
+  flammability 100
+  thermal_mass 900
+  conductivity 60
+  fertility 0
+  metabolism 0
+  sight_range 0
+  speed 0
+  opacity 1000
+  nutrition 50
+  hydration 100
+  toxicity -80
+  tensile 100
+  geom_type 3
+  geom_len 60
+  geom_wid 60
+  geom_thk 60
+
+  antipyretic 400
+  antiseptic 700
+  contamination 0
+  intrinsic_scarcity 300
+  portability_score 500
+  spoilage_rate 400
+
 material nightshade
   hardness 50
   brittleness 900
@@ -623,6 +861,10 @@ material nightshade
 # never because its fruit was eaten or spoiled.
   antiseptic 500
   contamination 400
+  intrinsic_scarcity 650
+  portability_score 700
+  spoilage_rate 850
+
 material living_wood
   hardness 200
   brittleness 300
@@ -645,6 +887,10 @@ material living_wood
   geom_thk 80
   inscription_durability 200
   carving_hardness_req 200
+  load_bearing_strength 400
+  max_span 700
+  thermal_insulation 500
+  weather_resistance 300
 
 # Dormant propagule — the seed-bank layer. Left behind where a fruiting plant
 # dies (see `death_drops` on species). It is World Truth biomass: light,
@@ -656,6 +902,10 @@ material living_wood
   absorbency 500
   antiseptic 450
   contamination 200
+  intrinsic_scarcity 200
+  portability_score 300
+  spoilage_rate 300
+
 material dormant_seed
   hardness 50
   brittleness 900
@@ -679,6 +929,10 @@ material dormant_seed
 # Dead-wood litter — the non-living half of a plant's death_drops manifest.
 # Pure debris: no sprout_* props, so it only rots away.
   contamination 250
+  intrinsic_scarcity 500
+  portability_score 800
+  spoilage_rate 100
+
 material wood_debris
   hardness 80
   brittleness 950
@@ -696,13 +950,22 @@ material wood_debris
   opacity 1000
   inscription_durability 100
   carving_hardness_req 100
+  load_bearing_strength 150
+  max_span 300
+  thermal_insulation 400
+  weather_resistance 200
 
 # ---- biological tissue & body fluids (Phase 10 anatomy) -------------------
 # Layered body materials: skin resists cuts, muscle transmits force,
 # bone takes compression but snaps, organ is soft and vital, blood seeps.
   absorbency 600
   contamination 500
+  intrinsic_scarcity 100
+  portability_score 600
+  spoilage_rate 250
+
 material skin
+  waterproofing 300
   sterilization_temp 700
   cremation_temp 6000
   corpse_decay_level 0
@@ -732,6 +995,10 @@ material skin
 
   absorbency 400
   contamination 250
+  intrinsic_scarcity 350
+  portability_score 600
+  spoilage_rate 300
+
 material muscle
   sterilization_temp 700
   cremation_temp 6000
@@ -759,6 +1026,10 @@ material muscle
   edge 150
 
   contamination 300
+  intrinsic_scarcity 300
+  portability_score 650
+  spoilage_rate 800
+
 material bone
   hardness 800
   brittleness 850
@@ -781,8 +1052,13 @@ material bone
   inscription_durability 500
   carving_hardness_req 400
   portable_surface 1000
+  blunt_mass 300
 
   contamination 150
+  intrinsic_scarcity 500
+  portability_score 750
+  spoilage_rate 120
+
 material organ
   sterilization_temp 700
   cremation_temp 6000
@@ -810,6 +1086,10 @@ material organ
   edge 50
 
   contamination 400
+  intrinsic_scarcity 400
+  portability_score 550
+  spoilage_rate 700
+
 material blood
   hardness 0
   brittleness 100
@@ -834,6 +1114,10 @@ material blood
   contamination 350
 
 # ---- metabolic waste (Phase 10.3): entity-level filth that fertilizes ----
+  intrinsic_scarcity 200
+  portability_score 550
+  spoilage_rate 600
+
 material feces
   hardness 100
   brittleness 0
@@ -859,6 +1143,9 @@ material feces
   nutrient 850
   moisture 400
   viscosity 650
+  intrinsic_scarcity 50
+  portability_score 400
+  spoilage_rate 950
 
 material urine
   hardness 0
@@ -889,6 +1176,10 @@ material urine
 # ---- Phase 11: environmental reservoirs, sterilization, burial -------------
 # Standing water: drinkable, never flows (flow_rate 0) so it fouls into a
 # stagnation reservoir; heat or salt preserves it.
+  intrinsic_scarcity 50
+  portability_score 450
+  spoilage_rate 900
+
 material water
   hardness 0
   brittleness 0
@@ -919,6 +1210,10 @@ material water
 
 # Solar/crude salt: chemical preservation — combine onto food or water
 # (antimicrobial >= 500) sets cooked_state 1000 and clears pathogens.
+  intrinsic_scarcity 100
+  portability_score 250
+  spoilage_rate 300
+
 material salt
   hardness 200
   brittleness 200
@@ -943,6 +1238,10 @@ material salt
   contamination 0
 
 # Antimicrobial herb: a poultice-grade botanical (>=500 threshold met).
+  intrinsic_scarcity 700
+  portability_score 900
+  spoilage_rate 50
+
 material antimicrobial_herb
   hardness 50
   brittleness 300
@@ -966,6 +1265,10 @@ material antimicrobial_herb
   contamination 100
 
 # Cremation residue: sterile, desiccated, excellent burial medium.
+  intrinsic_scarcity 550
+  portability_score 700
+  spoilage_rate 600
+
 material ash
   hardness 100
   brittleness 0
@@ -992,3 +1295,296 @@ material ash
   sterilization_temp 0
   inscription_durability 50
   carving_hardness_req 10
+  intrinsic_scarcity 100
+  portability_score 600
+  spoilage_rate 0
+  load_bearing_strength 100
+  max_span 0
+  thermal_insulation 500
+  weather_resistance 400
+
+# ---- Phase 12.6 war materials: just numbers — engine names none of them ------
+# Sinew / fibre: high tension, some stretch — a launcher's string.
+material sinew
+  hardness 100
+  brittleness 100
+  mass 50
+  density 1100000
+  integrity 600
+  flammability 300
+  thermal_mass 500
+  conductivity 50
+  tensile 900
+  elasticity 500
+  geom_type 1
+  geom_len 900
+  geom_wid 5
+  geom_thk 5
+
+# Cured hide: soft armor (stops cuts partly, not impulse).
+material cured_hide
+  waterproofing 650
+  hardness 250
+  brittleness 200
+  mass 2000
+  density 950000
+  integrity 700
+  flammability 350
+  thermal_mass 1500
+  conductivity 40
+  tensile 600
+  armor_penetration_resist 450
+  geom_type 2
+  geom_len 600
+  geom_wid 400
+  geom_thk 10
+
+# Hammered metal sheet: hard armor.
+material metal_plate
+  hardness 750
+  brittleness 250
+  mass 6000
+  density 8000000
+  integrity 950
+  flammability 0
+  thermal_mass 2500
+  conductivity 400
+  tensile 800
+  armor_penetration_resist 900
+  blunt_mass 400
+  geom_type 2
+  geom_len 500
+  geom_wid 400
+  geom_thk 5
+
+# Yellow mineral and nitre crust: inert alone, energetic when mixed (processes.txt).
+material sulfur
+  hardness 200
+  brittleness 700
+  mass 500
+  density 2000000
+  integrity 300
+  flammability 700
+  thermal_mass 600
+  conductivity 20
+  volatility 300
+  expansion_force 100
+
+material saltpeter
+  hardness 200
+  brittleness 700
+  mass 500
+  density 2100000
+  integrity 300
+  flammability 100
+  thermal_mass 700
+  conductivity 30
+  volatility 200
+  expansion_force 300
+
+# The mixture (an emergent product of a recipe, not a named weapon).
+material energetic_mix
+  hardness 100
+  brittleness 900
+  mass 500
+  density 1700000
+  integrity 200
+  flammability 900
+  stability 60
+  thermal_mass 400
+  conductivity 30
+  volatility 850
+  expansion_force 900
+
+
+
+# ---- Phase 18: husbandry products & metallurgy -------------------------------
+# milk/wool are perishable goods a bonded animal yields; smelt_temp /
+# ore_tag / malleability / smelt_yield on ores and metals let agents assess
+# a charge without any material names in code (recipes stay in
+# processes.txt — these props are the physics of the material itself).
+
+material milk
+  hardness 20
+  brittleness 400
+  mass 30
+  density 1030000
+  integrity 300
+  decay_rate 8
+  flammability 0
+  thermal_mass 300
+  conductivity 60
+  fertility 0
+  metabolism 0
+  sight_range 0
+  speed 0
+  opacity 1000
+  nutrition 600
+  hydration 700
+  contamination 50
+  intrinsic_scarcity 600
+  portability_score 500
+  spoilage_rate 600
+
+material wool
+  hardness 30
+  brittleness 700
+  mass 60
+  density 900000
+  integrity 400
+  decay_rate 2
+  flammability 300
+  thermal_mass 250
+  conductivity 30
+  fertility 0
+  metabolism 0
+  sight_range 0
+  speed 0
+  opacity 1000
+  thermal_insulation 800
+  contamination 50
+  intrinsic_scarcity 500
+  portability_score 700
+  spoilage_rate 100
+
+material grain
+  hardness 40
+  brittleness 850
+  mass 15
+  density 750000
+  integrity 350
+  decay_rate 3
+  flammability 500
+  thermal_mass 200
+  conductivity 30
+  fertility 0
+  metabolism 0
+  sight_range 0
+  speed 0
+  opacity 1000
+  nutrition 800
+  hydration 150
+  contamination 80
+  intrinsic_scarcity 400
+  portability_score 800
+  spoilage_rate 250
+
+material pulse
+  hardness 60
+  brittleness 800
+  mass 20
+  density 780000
+  integrity 400
+  decay_rate 3
+  flammability 400
+  thermal_mass 200
+  conductivity 30
+  fertility 0
+  metabolism 0
+  sight_range 0
+  speed 0
+  opacity 1000
+  nutrition 900
+  hydration 120
+  contamination 80
+  intrinsic_scarcity 500
+  portability_score 800
+  spoilage_rate 200
+
+material tin_ore
+  hardness 700
+  brittleness 300
+  mass 4000
+  density 4500000
+  integrity 900
+  decay_rate 0
+  flammability 0
+  thermal_mass 600
+  conductivity 60
+  fertility 0
+  metabolism 0
+  sight_range 0
+  speed 0
+  opacity 1000
+  geom_type 2
+  geom_len 60
+  geom_wid 60
+  geom_thk 60
+  smelt_temp 12000
+  ore_tag cassiterite
+  smelt_yield 800
+  contamination 100
+  intrinsic_scarcity 500
+  portability_score 400
+  spoilage_rate 0
+
+material bronze
+  hardness 850
+  brittleness 250
+  mass 800
+  density 8800000
+  integrity 950
+  decay_rate 0
+  flammability 0
+  thermal_mass 400
+  conductivity 700
+  fertility 0
+  metabolism 0
+  sight_range 0
+  speed 0
+  opacity 1000
+  tensile 800
+  edge_sharpness 700
+  smelt_temp 11000
+  malleability 600
+  smelt_yield 900
+  contamination 50
+  intrinsic_scarcity 700
+  portability_score 600
+  spoilage_rate 0
+
+material iron_ingot
+  hardness 950
+  brittleness 150
+  mass 900
+  density 7800000
+  integrity 1000
+  decay_rate 0
+  flammability 0
+  thermal_mass 450
+  conductivity 800
+  fertility 0
+  metabolism 0
+  sight_range 0
+  speed 0
+  opacity 1000
+  tensile 900
+  edge_sharpness 850
+  smelt_temp 15500
+  malleability 450
+  smelt_yield 850
+  contamination 50
+  intrinsic_scarcity 800
+  portability_score 600
+  spoilage_rate 0
+
+material wool_cloth
+  hardness 50
+  brittleness 600
+  mass 80
+  density 950000
+  integrity 500
+  decay_rate 2
+  flammability 350
+  thermal_mass 250
+  conductivity 25
+  fertility 0
+  metabolism 0
+  sight_range 0
+  speed 0
+  opacity 1000
+  thermal_insulation 950
+  contamination 60
+  intrinsic_scarcity 600
+  portability_score 750
+  spoilage_rate 80

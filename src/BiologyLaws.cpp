@@ -40,21 +40,21 @@ constexpr std::int64_t kDefaultAdultAge = 100;    // ticks
 constexpr std::int64_t kDefaultMutationRate = 25; // permille per locus
 constexpr std::int64_t kDefaultReproCooldown = 200; // ticks between offspring
 constexpr std::int64_t kFertilityMin = 1;         // permille — must be > 0
-// Parental budget (mass/energy conservation): each parent pays half the
-// offspring's initial energy reserve; the other half-equivalent is the
-// biological overhead of gestation. The child is spawned WITH
-// kChildInitEnergy milliJ — energy moves parent -> offspring, it is
-// neither created nor destroyed. A parent that cannot pay, or is too
-// hungry to gestate, fails physically — scarcity stops births through
-// the same laws as everything else, never through a population cap.
+// Parental budget (mass/energy conservation): the litter's energy is
+// split EXACTLY across the parents — each pays half of the offspring's
+// `birth_energy` reserve (species prop, default kChildInitEnergy milliJ),
+// the child is spawned WITH that reserve. No energy is created or
+// destroyed. A parent that cannot pay, or is too hungry to gestate,
+// fails physically — scarcity stops births through the same laws as
+// everything else, never through a population cap.
 constexpr std::int64_t kChildInitEnergy = 40000;  // milliJ in the newborn
-constexpr std::int64_t kParentEnergyShare = 40000;// milliJ per parent
 constexpr std::int64_t kParentHungerCost = 300;   // permille hunger per birth
+constexpr std::int64_t kParentThirstCost = 150;   // permille thirst per birth
 constexpr std::int64_t kParentHungerMax = 500;    // permille — above = too hungry
 
 PropId prop_id(const World& w, const char* name) {
-    const PropertyDef* d = w.props.find_name(name);
-    return d ? d->id : kNoProp;
+    static thread_local LitPidCache c_;
+    return c_.get(w.props, name);
 }
 
 bool prop_bool(const World& w, const Entity& e, PropId p) {
@@ -144,11 +144,144 @@ LawId BiologyModel::id() const { return 7; }
 
 bool BiologyModel::supports(const World& w, const InteractionContext& ctx) const {
     (void)w;
-    return ctx.parameters.action == "reproduce" && ctx.targets.size() == 1;
+    if (ctx.targets.size() != 1) return false;
+    const std::string& a = ctx.parameters.action;
+    return a == "reproduce" || a == "sow" || a == "irrigate";
 }
+
+// ---- Phase 18: cultivation -----------------------------------------------
+// `sow` — actor + one propagule (an entity carrying `sprout_target`, i.e.
+// a seed that already knows what it becomes). The seed is consumed and the
+// declared species sprouts at the actor's feet as a `cultivated` crop with
+// `growth` 0 — it fruits only after `growth_ticks` of drift (World.cpp).
+// `irrigate` — actor + one fruiting plant, requires standing water within
+// reach of the plant (the channel/haul constraint is geography, not a
+// tech flag); grants `irrigation_credit` ticks of watered soil.
+namespace {
+
+constexpr std::int64_t kSowCost = 60;        // milliJ
+constexpr std::int64_t kIrrigateCost = 40;
+constexpr std::int64_t kIrrigateCredit = 2000; // watered-soil ticks granted
+constexpr std::int64_t kIrrigateWaterScan = 6; // cells around the plant
+
+PredictionResult predict_sow(const World& w, const InteractionContext& ctx) {
+    PredictionResult r; r.law = 7; r.law_name = "biology.cultivation";
+    const Entity* actor = w.find(ctx.actor);
+    const Entity* seed = w.find(ctx.targets.front());
+    if (!actor || !actor->alive) { r.failure = "no living actor"; return r; }
+    if (!seed || !seed->alive) { r.failure = "no living seed"; return r; }
+    const PropId contained = prop_id(w, "contained");
+    if (contained != kNoProp && prop_bool(w, *actor, contained)) {
+        r.failure = "actor is contained"; return r;
+    }
+    const PropId p_target = prop_id(w, "sprout_target");
+    const Value* tv = p_target != kNoProp ? w.prop_of(*seed, p_target) : nullptr;
+    if (!tv || tv->type != ValType::Text || tv->s.empty()) {
+        r.failure = "target is not a propagule (no sprout_target)"; return r;
+    }
+    const PropId reach_p = prop_id(w, "reach");
+    if (!in_reach(w, *actor, *seed, reach_p, &r)) {
+        r.failure = "seed out of reach"; return r;
+    }
+    if (!w.terrain.empty() && w.terrain.contains(actor->pos) &&
+        w.terrain.is_water(actor->pos)) {
+        r.failure = "cannot sow on water"; return r;
+    }
+    const PropId energy_p = prop_id(w, "energy");
+    const Value* ev = energy_p != kNoProp ? w.prop_of(*actor, energy_p) : nullptr;
+    const std::int64_t e0 = ev ? ev->i : 0;
+    add_cond(r, "energy", e0, kSowCost);
+    if (energy_p == kNoProp || !ev || ev->i < kSowCost) {
+        r.failure = "actor lacks energy to sow"; return r;
+    }
+    set_change(r, actor->id, energy_p, e0, e0 - kSowCost);
+    // the propagule is spent — integrity 0 reaps it through the normal path
+    const PropId integ = prop_id(w, "integrity");
+    if (integ != kNoProp) {
+        const std::int64_t si = w.prop_int(*seed, integ, 100);
+        set_change(r, seed->id, integ, si, 0);
+    }
+    // the crop: species props, bare of fruit, marked cultivated at growth 0
+    SpawnSpec s;
+    s.pos = actor->pos;
+    if (const SpeciesDef* sp = w.species.find_name(tv->s)) {
+        s.kind = sp->name;
+        s.material = sp->material;
+        s.props = sp->props;
+    } else {
+        s.kind = tv->s;
+        const PropId p_sm = prop_id(w, "sprout_material");
+        const Value* mv = p_sm != kNoProp ? w.prop_of(*seed, p_sm) : nullptr;
+        if (mv && mv->type == ValType::Text)
+            s.material = w.materials.id_of(mv->s);
+    }
+    const PropId p_fc = prop_id(w, "fruit_count");
+    if (p_fc != kNoProp && s.props.get(p_fc))
+        s.props.set(p_fc, Value::integer(0));
+    const PropId p_cult = prop_id(w, "cultivated");
+    if (p_cult != kNoProp) s.props.set(p_cult, Value::integer(1));
+    const PropId p_g = prop_id(w, "growth");
+    if (p_g != kNoProp) s.props.set(p_g, Value::integer(0));
+    r.spawns.push_back(s);
+    r.possible = true; r.ticks = 1;
+    r.notes.push_back("sow '" + tv->s + "'");
+    return r;
+}
+
+PredictionResult predict_irrigate(const World& w, const InteractionContext& ctx) {
+    PredictionResult r; r.law = 7; r.law_name = "biology.cultivation";
+    const Entity* actor = w.find(ctx.actor);
+    const Entity* plant = w.find(ctx.targets.front());
+    if (!actor || !actor->alive) { r.failure = "no living actor"; return r; }
+    if (!plant || !plant->alive) { r.failure = "no living plant"; return r; }
+    const PropId p_fc = prop_id(w, "fruit_count");
+    if (p_fc == kNoProp || !w.prop_of(*plant, p_fc)) {
+        r.failure = "target is not a fruiting plant"; return r;
+    }
+    const PropId reach_p = prop_id(w, "reach");
+    if (!in_reach(w, *actor, *plant, reach_p, &r)) {
+        r.failure = "plant out of reach"; return r;
+    }
+    // water must be near the PLANT — irrigation is geography, not a flag:
+    // a dry field far from a channel cannot be watered by wishful thinking.
+    // The scan radius is in terrain CELLS (kIrrigateWaterScan), converted
+    // to world units by the grid pitch.
+    if (w.terrain.empty()) { r.failure = "no terrain"; return r; }
+    const std::int64_t cell = std::max(1, w.terrain.cell);
+    const std::int64_t scan = kIrrigateWaterScan * cell;
+    bool water = false;
+    for (std::int64_t dy = -scan; dy <= scan && !water; dy += cell)
+        for (std::int64_t dx = -scan; dx <= scan; dx += cell) {
+            const Vec2 q{plant->pos.x + static_cast<std::int32_t>(dx),
+                         plant->pos.y + static_cast<std::int32_t>(dy)};
+            if (w.terrain.contains(q) && w.terrain.is_water(q)) { water = true; break; }
+        }
+    if (!water) { r.failure = "no water within irrigation reach"; return r; }
+    const PropId energy_p = prop_id(w, "energy");
+    const Value* ev = energy_p != kNoProp ? w.prop_of(*actor, energy_p) : nullptr;
+    const std::int64_t e0 = ev ? ev->i : 0;
+    add_cond(r, "energy", e0, kIrrigateCost);
+    if (energy_p == kNoProp || !ev || ev->i < kIrrigateCost) {
+        r.failure = "actor lacks energy to irrigate"; return r;
+    }
+    set_change(r, actor->id, energy_p, e0, e0 - kIrrigateCost);
+    const PropId p_ic = prop_id(w, "irrigation_credit");
+    if (p_ic != kNoProp) {
+        const std::int64_t ic0 = w.prop_int(*plant, p_ic, 0);
+        set_change(r, plant->id, p_ic, ic0,
+                   std::min<std::int64_t>(100000, ic0 + kIrrigateCredit));
+    }
+    r.possible = true; r.ticks = 1;
+    r.notes.push_back("irrigate +" + std::to_string(kIrrigateCredit) + " ticks");
+    return r;
+}
+
+}  // namespace
 
 PredictionResult BiologyModel::predict(const World& w,
                                        const InteractionContext& ctx) const {
+    if (ctx.parameters.action == "sow") return predict_sow(w, ctx);
+    if (ctx.parameters.action == "irrigate") return predict_irrigate(w, ctx);
     PredictionResult r;
     r.law = id(); r.law_name = name();
     const Entity* actor = w.find(ctx.actor);
@@ -229,14 +362,25 @@ PredictionResult BiologyModel::predict(const World& w,
     }
 
     // ---- parental budget: BOTH parents pay for the offspring ------------------
-    // Each contributes kParentEnergyShare milliJ of `energy` (half the
-    // child's initial reserve; the rest is gestation overhead) plus
-    // kParentHungerCost hunger. A parent with no energy reserve, too little
-    // energy, or hunger above kParentHungerMax cannot reproduce — the
-    // offspring's kChildInitEnergy is carved out of what the parents paid,
-    // so no energy is created from nothing.
+    // Maternal investment is a species trait: `birth_energy` (milliJ,
+    // default kChildInitEnergy) is the newborn's reserve. Conservation is
+    // EXACT — the litter's energy is split across the parents: each pays
+    // neonatal/2 and the child receives the whole amount (2*share). A
+    // parent with too little energy, or hunger above kParentHungerMax,
+    // cannot reproduce — scarcity stops births through the same laws as
+    // everything else, never through a population cap.
+    const PropId be_p = prop_id(w, "birth_energy");
+    // floor keeps a degenerate low allele from making births free — the
+    // cheapest possible litter still costs each parent real reserves.
+    const std::int64_t neonatal =
+        be_p != kNoProp ? std::clamp<std::int64_t>(
+            w.prop_int(*actor, be_p, kChildInitEnergy), 20000, 400000)
+                        : kChildInitEnergy;
+    const std::int64_t share = neonatal / 2;   // milliJ per parent
+    const std::int64_t litter = share * 2;     // exact conserved total
     const PropId energy_p = prop_id(w, "energy");
     const PropId hunger_p = prop_id(w, "hunger");
+    const PropId thirst_p = prop_id(w, "thirst");
     std::int64_t parent_energy[2] = {0, 0};
     {
         int pi = 0;
@@ -245,7 +389,7 @@ PredictionResult BiologyModel::predict(const World& w,
                 ? w.prop_of(*p, energy_p) : nullptr;
             const std::int64_t have = ev ? ev->i : 0;
             parent_energy[pi++] = have;
-            add_cond(r, "parent_energy", have, kParentEnergyShare);
+            add_cond(r, "parent_energy", have, share);
             if (hunger_p != kNoProp) {
                 const std::int64_t h = w.prop_int(*p, hunger_p, 0);
                 Condition hc;
@@ -259,7 +403,7 @@ PredictionResult BiologyModel::predict(const World& w,
                     return r;
                 }
             }
-            if (energy_p == kNoProp || !ev || ev->i < kParentEnergyShare) {
+            if (energy_p == kNoProp || !ev || ev->i < share) {
                 r.failure = "parent lacks energy reserve for offspring";
                 return r;
             }
@@ -278,16 +422,17 @@ PredictionResult BiologyModel::predict(const World& w,
         ch.after = Value::integer(static_cast<std::int64_t>(tick));
         r.changes.push_back(ch);
     }
-    // Parental payments — symmetric: BOTH parents lose kParentEnergyShare
-    // energy and gain kParentHungerCost hunger (gestation). Recorded as
-    // causal StateChanges so the ledger shows exactly where the child's
-    // initial energy came from.
+    // Parental payments — symmetric: BOTH parents lose `share` energy
+    // (together exactly the litter's `litter` milliJ) and gain gestation
+    // need-costs (hunger + thirst — carrying young dehydrates the
+    // mother). Recorded as causal StateChanges so the ledger shows
+    // exactly where the child's reserve came from.
     {
         int pi = 0;
         for (const Entity* p : {actor, partner}) {
             if (energy_p != kNoProp)
                 set_change(r, p->id, energy_p, parent_energy[pi],
-                           parent_energy[pi] - kParentEnergyShare);
+                           parent_energy[pi] - share);
             if (hunger_p != kNoProp) {
                 const Value* hv = w.prop_of(*p, hunger_p);
                 if (hv && hv->type == ValType::Integer) {
@@ -295,6 +440,15 @@ PredictionResult BiologyModel::predict(const World& w,
                         std::min<std::int64_t>(1000, hv->i + kParentHungerCost);
                     if (nh != hv->i)
                         set_change(r, p->id, hunger_p, hv->i, nh);
+                }
+            }
+            if (thirst_p != kNoProp) {
+                const Value* tv = w.prop_of(*p, thirst_p);
+                if (tv && tv->type == ValType::Integer) {
+                    const std::int64_t nt =
+                        std::min<std::int64_t>(1000, tv->i + kParentThirstCost);
+                    if (nt != tv->i)
+                        set_change(r, p->id, thirst_p, tv->i, nt);
                 }
             }
             ++pi;
@@ -372,6 +526,35 @@ PredictionResult BiologyModel::predict(const World& w,
     s.pos = {(actor->pos.x + partner->pos.x) / 2,
              (actor->pos.y + partner->pos.y) / 2};
     s.genome = child;
+    // Developmental baseline: the newborn expresses its species template —
+    // every NON-gene prop (circulation, thermoregulation, vocal tract,
+    // tradecraft, max_energy...) exactly like a genesis founder does.
+    // Gene loci then overwrite with inherited alleles below. Without this
+    // merge, births were phenotypically incomplete: missing blood_volume,
+    // consciousness, communicate_range, vocal_capability, hardness and
+    // every other non-heritable species trait.
+    if (const SpeciesDef* sp = w.species.find_name(actor->kind_name))
+        for (const auto& [spid, sval] : sp->props.entries)
+            s.props.set(spid, sval);
+    // ---- CL-1 brain inheritance (Baldwin, Phase 2) ---------------------------
+    // Only SLOW weights + hyper-genes cross the generational boundary; the
+    // newborn's h/replay/fast state starts empty (installed at spawn-commit).
+    // Reproductive isolation: hidden-size mismatch OR mean weight distance
+    // beyond kMaxBrainGeneticDistance -> the pairing is refused, which is
+    // how divergent lineages become separate species without a species table.
+    if (w.brains_) {
+        const BrainGenome ga = brain_genome_of(w, *w.brains_, actor->id);
+        const BrainGenome gb = brain_genome_of(w, *w.brains_, partner->id);
+        if (ga.valid || gb.valid) {
+            if (!ga.valid || !gb.valid ||
+                brain_genetic_distance(ga, gb) > kMaxBrainGeneticDistance) {
+                r.failure =
+                    "brain genomes incompatible (reproductive isolation)";
+                return r;
+            }
+            s.brain = brain_child_genome(w, actor->id, partner->id, ga, gb);
+        }
+    }
     // Epigenetic transmission (Nhịp 3): a parent's EXTREME consolidated
     // trauma — |charge| >= inherit_charge AND stability >= inherit_stability
     // — becomes a vague born-mark in the child, at most 2 marks total.
@@ -410,11 +593,26 @@ PredictionResult BiologyModel::predict(const World& w,
     if (hunger2 != kNoProp) s.props.set(hunger2, Value::integer(0));
     if (thirst2 != kNoProp) s.props.set(thirst2, Value::integer(0));
     if (fatigue2 != kNoProp) s.props.set(fatigue2, Value::integer(0));
+    // conditioning: the newborn starts at its own genetic `endurance_base`
+    // allele — trained `endurance` is NOT copied (Baldwin runs through
+    // selection on the loci, not through prop inheritance). The species
+    // template merge above may have supplied a flat `endurance`, so the
+    // allele always wins here — same as before the baseline merge.
+    {
+        const PropId p_en = prop_id(w, "endurance"),
+                   p_eb = prop_id(w, "endurance_base");
+        if (p_en != kNoProp && p_eb != kNoProp) {
+            const Value* bv = s.props.get(p_eb);
+            const std::int64_t base = bv ? bv->i : 0;
+            s.props.set(p_en, Value::integer(
+                std::clamp<std::int64_t>(base, 0, 1000)));
+        }
+    }
     // The newborn's energy reserve is carved out of what BOTH parents
     // paid — without this prop the child was unbounded (missing energy
     // used to mean "free actions forever").
     if (energy_p != kNoProp)
-        s.props.set(energy_p, Value::integer(kChildInitEnergy));
+        s.props.set(energy_p, Value::integer(litter));
     // Phase 10.4 passive immunity: the mother passes up to 2 of her
     // strongest cleared-antigen signatures to the newborn as temporary
     // immune memory — not heritable alleles, a borrowed shield that fades

@@ -3,13 +3,24 @@
 #include "simlab/Geometry.hpp"
 #include "simlab/Cognition.hpp"
 #include "simlab/Discovery.hpp"
+#include "LawUtil.hpp"
 #include <algorithm>
+#include <unordered_set>
+#include <cctype>
 #include <limits>
 #include <fstream>
 #include <sstream>
 #include <cstdio>
+#include <cstring>
 
 namespace simlab {
+
+namespace {
+// literal names (static storage) so PropId caches can key on the address
+constexpr const char* kImmuneSigNames[8] = {
+    "immune_sig0", "immune_sig1", "immune_sig2", "immune_sig3",
+    "immune_sig4", "immune_sig5", "immune_sig6", "immune_sig7"};
+}  // namespace
 namespace {
 // Phase 11 props that make an entity worth a metabolize pass even when it
 // has no need/metabolism props: corpse rot bookkeeping, standing-water
@@ -61,6 +72,20 @@ std::uint32_t EntityRegistry::kind_id(const std::string& name) {
     by_name_[name] = id;
     return id;
 }
+const std::string* intern_kind(std::string_view s) {
+    // node-based set: element addresses never move, entries never erased
+    static std::unordered_set<std::string> pool;
+    auto it = pool.find(std::string(s));
+    if (it == pool.end()) it = pool.emplace(s).first;
+    return &*it;
+}
+
+const std::vector<EntityId>& World::entities_of_kind(const KindName& k) const {
+    static const std::vector<EntityId> kEmpty;
+    const auto it = by_kind_.find(k.interned());
+    return it == by_kind_.end() ? kEmpty : it->second;
+}
+
 const std::string* EntityRegistry::kind_name(std::uint32_t id) const {
     if (id == 0 || id > names_.size()) return nullptr;
     return &names_[id - 1];
@@ -70,6 +95,7 @@ World::World(std::uint64_t s, const std::string& data_dir) : seed(s) {
     laws.push_back(std::make_unique<PhysicsModel>());
     laws.push_back(std::make_unique<ExtractionModel>());
     laws.push_back(std::make_unique<ProcessingModel>());
+    laws.push_back(std::make_unique<SmeltModel>());   // before Thermal: hot-enough ore smelts
     laws.push_back(std::make_unique<ThermalModel>());
     laws.push_back(std::make_unique<CompositionModel>());
     laws.push_back(std::make_unique<PhysiologyModel>());
@@ -78,6 +104,8 @@ World::World(std::uint64_t s, const std::string& data_dir) : seed(s) {
     laws.push_back(std::make_unique<BiologyModel>());
     laws.push_back(std::make_unique<SocialModel>());
     laws.push_back(std::make_unique<LocomotionModel>());
+    laws.push_back(std::make_unique<WarfareModel>());
+    laws.push_back(std::make_unique<SynthesisModel>());  // last: open-ended fallback
     load_content(data_dir, &content_error);
 }
 
@@ -121,32 +149,19 @@ bool World::build_anatomy(EntityId body) {
     // already has parts? (idempotent for re-loads / double calls)
     for (const Relation& r : relations_of(body, "part_of"))
         if (r.b == body) return false;
-    const PropId contained = props.find_name("contained")
-        ? props.find_name("contained")->id : kNoProp;
-    const PropId integ = props.find_name("integrity")
-        ? props.find_name("integrity")->id : kNoProp;
-    const PropId slot = props.find_name("body_slot")
-        ? props.find_name("body_slot")->id : kNoProp;
-    const PropId role = props.find_name("part_role")
-        ? props.find_name("part_role")->id : kNoProp;
-    const PropId vital = props.find_name("vital_organ")
-        ? props.find_name("vital_organ")->id : kNoProp;
-    const PropId bleed = props.find_name("bleed_rate")
-        ? props.find_name("bleed_rate")->id : kNoProp;
-    const PropId frac = props.find_name("fracture_level")
-        ? props.find_name("fracture_level")->id : kNoProp;
-    const PropId sev = props.find_name("severed")
-        ? props.find_name("severed")->id : kNoProp;
-    const PropId psz = props.find_name("part_size")
-        ? props.find_name("part_size")->id : kNoProp;
-    const PropId inf = props.find_name("infection_level")
-        ? props.find_name("infection_level")->id : kNoProp;
-    const PropId infa = props.find_name("infection_accum")
-        ? props.find_name("infection_accum")->id : kNoProp;
-    const PropId nec = props.find_name("necrotic")
-        ? props.find_name("necrotic")->id : kNoProp;
-    const PropId band = props.find_name("bandaged_integrity")
-        ? props.find_name("bandaged_integrity")->id : kNoProp;
+    const PropId contained = SIMLAB_PID(props, "contained");
+    const PropId integ = SIMLAB_PID(props, "integrity");
+    const PropId slot = SIMLAB_PID(props, "body_slot");
+    const PropId role = SIMLAB_PID(props, "part_role");
+    const PropId vital = SIMLAB_PID(props, "vital_organ");
+    const PropId bleed = SIMLAB_PID(props, "bleed_rate");
+    const PropId frac = SIMLAB_PID(props, "fracture_level");
+    const PropId sev = SIMLAB_PID(props, "severed");
+    const PropId psz = SIMLAB_PID(props, "part_size");
+    const PropId inf = SIMLAB_PID(props, "infection_level");
+    const PropId infa = SIMLAB_PID(props, "infection_accum");
+    const PropId nec = SIMLAB_PID(props, "necrotic");
+    const PropId band = SIMLAB_PID(props, "bandaged_integrity");
     for (const PartSpec& ps : sp->anatomy) {
         PropertyBag pb;
         if (contained != kNoProp) pb.set(contained, Value::boolean(true));
@@ -199,8 +214,12 @@ EntityId World::create_entity(const std::string& kind_name, MaterialId material,
     e->last_metabolized = clock_.tick();
     const EntityId id = e->id;
     index_[id] = entities.size();
+    by_kind_[e->kind_name.interned()].push_back(id);
     entities.push_back(std::move(e));
     spatial.insert(id, pos);
+    // structural/conduction fields: a relevant entity on a cell can change
+    // its support_strength/conductivity and neighbours' support totals
+    note_entity_cells(*entities.back(), pos, pos);
     return id;
 }
 
@@ -279,6 +298,63 @@ void World::add_law_model(std::unique_ptr<INaturalLawModel> m) {
     laws.push_back(std::move(m));
 }
 
+MaterialId World::materialize_synth(const SpawnSpec::SynthSpec& spec,
+                                    EntityId actor) {
+    // Idempotent on synth_id: the same recipe always resolves to the same
+    // material — re-discovery spawns more of the known stuff, never a
+    // duplicate registry entry.
+    for (const SynthRecord& r : synthesized_)
+        if (r.synth_id == spec.synth_id) return r.material;
+    MaterialDef def;
+    char buf[24];
+    std::snprintf(buf, sizeof buf, "syn_%016llx",
+                  static_cast<unsigned long long>(spec.synth_id));
+    def.name = buf;
+    def.provenance = "synthesized";
+    // attr order shared with the sensor material-focus channels:
+    // 0 hardness 1 flammability 2 nutrition 3 toxicity 4 conductivity
+    // 5 density 6 temperature 7 edge_sharpness. Temperature is instance
+    // state (entities carry it), not a material default — skipped here.
+    static const char* kAttrNames[8] = {
+        "hardness", "flammability", "nutrition", "toxicity",
+        "conductivity", "density", "temperature", "edge_sharpness"};
+    for (int i = 0; i < 8; ++i) {
+        if (i == 6) continue;
+        const PropertyDef* pd = props.find_name(kAttrNames[i]);
+        if (!pd) continue;
+        const std::int64_t v = spec.attrs[i];
+        def.props[pd->id] =
+            (pd->type == ValType::Fixed) ? Value::fixed(v)
+                                         : Value::integer(v);
+    }
+    // every material needs integrity+mass to function in the world
+    if (const PropertyDef* pi = props.find_name("integrity"))
+        def.props[pi->id] = Value::integer(500);
+    if (const PropertyDef* pm = props.find_name("mass"))
+        def.props[pm->id] = Value::integer(500);
+    // spec 1.1: a synthesized charge inherits instability from its fuel
+    // content — flammability 900 leaves stability 100, primed by heat or
+    // impact. Inert feeds (flammability < 300) stay stability 1000.
+    if (const PropertyDef* ps = props.find_name("stability")) {
+        const std::int64_t fl = spec.attrs[1];
+        def.props[ps->id] = Value::integer(
+            std::clamp<std::int64_t>(1000 - fl, 0, 1000));
+    }
+    const MaterialId mid = materials.add(std::move(def));
+    if (mid == kNoMaterial) return kNoMaterial;
+    SynthRecord rec;
+    rec.synth_id = spec.synth_id;
+    rec.material = mid;
+    rec.verb = spec.verb;
+    rec.parent_a = spec.parent_a;
+    rec.parent_b = spec.parent_b;
+    rec.temp_band = spec.temp_band;
+    rec.actor = actor;
+    rec.tick = clock_.tick();
+    synthesized_.push_back(rec);
+    return mid;
+}
+
 World World::clone() const {
     World out;
     out.entities.reserve(entities.size());   // reuse-friendly bulk copy
@@ -295,6 +371,7 @@ World World::clone() const {
     out.species = species;
     out.influx = influx;
     out.gen_sea_level = gen_sea_level;
+    out.ruleset = ruleset;
     out.relations = relations;
     out.social_ = social_;
     out.kinds = kinds;
@@ -311,8 +388,11 @@ World World::clone() const {
         out.rngs_[name] = std::make_unique<Rng>(*r);
     out.minds_ = minds_;
     out.index_ = index_;
+    out.by_kind_ = by_kind_;
     out.touched_ = touched_;
+    out.synthesized_ = synthesized_;
     out.content_error = content_error;
+    out.speculative = speculative;
     return out;
 }
 
@@ -343,11 +423,13 @@ World World::clone_local(Vec2 center, std::int64_t radius, EntityId focus) const
     out.species = species;
     out.influx = influx;
     out.gen_sea_level = gen_sea_level;
+    out.ruleset = ruleset;
     out.kinds = kinds;
     out.spatial = SpatialIndex{1024};
     out.laws = laws;   // law models are stateless: share, don't re-allocate
     for (const auto& [name, r] : rngs_)
         out.rngs_[name] = std::make_unique<Rng>(*r);
+    out.synthesized_ = synthesized_;   // synth dedup must see prior art
     out.content_error = content_error;
 
     // ---- entity selection: radius + structural closure ----------------------
@@ -380,6 +462,7 @@ World World::clone_local(Vec2 center, std::int64_t radius, EntityId focus) const
         if (!keep.count(e->id)) continue;
         out.entities.push_back(std::make_unique<Entity>(*e));
         out.index_[e->id] = idx++;
+        out.by_kind_[e->kind_name.interned()].push_back(e->id);
         out.spatial.insert(e->id, e->pos);
     }
     // relations + social ties only between copied entities (no dangling edges)
@@ -416,6 +499,21 @@ World World::clone_local(Vec2 center, std::int64_t radius, EntityId focus) const
         cp(src.temperature, dst.temperature); cp(src.slope, dst.slope);
         cp(src.wind_x, dst.wind_x); cp(src.wind_y, dst.wind_y);
         cp(src.water_table, dst.water_table);
+        if (src.traffic_wear.size() == src.elevation.size())
+            cp(src.traffic_wear, dst.traffic_wear);
+        else dst.traffic_wear.assign(n, 0);
+        if (src.pollution.size() == src.elevation.size())
+            cp(src.pollution, dst.pollution);
+        else dst.pollution.assign(n, 0);
+        if (src.support_strength.size() == src.elevation.size())
+            cp(src.support_strength, dst.support_strength);
+        else dst.support_strength.assign(n, 0);
+        if (src.overburden_load.size() == src.elevation.size())
+            cp(src.overburden_load, dst.overburden_load);
+        else dst.overburden_load.assign(n, 0);
+        if (src.conductivity.size() == src.elevation.size())
+            cp(src.conductivity, dst.conductivity);
+        else dst.conductivity.assign(n, 0);
         dst.water.assign(n, 0);
         for (int ly = 0; ly < dst.h; ++ly)
             for (int lx = 0; lx < dst.w; ++lx) {
@@ -472,8 +570,29 @@ World World::clone_local(Vec2 center, std::int64_t radius, EntityId focus) const
 
 void World::advance_ticks(std::int64_t n) {
     for (std::int64_t i = 0; i < n; ++i) clock_.advance();
-    if (n > 0) { metabolize(n); dissipate_heat(n); ecology_tick(n);
-                 language_tick(clock_.tick()); decay_minds(n); }
+    if (n <= 0) return;
+    if (speculative) {
+        // planning copy (see World.hpp): only the THINKING agent's body runs
+        // forward — its needs/anatomy/infection catch up (flush_needs; other
+        // participants are flushed by interact() itself before prediction),
+        // plus heat physics and its own memory decay. The rest of the local
+        // world stays frozen for the few ticks a plan spans.
+        flush_needs(minded_entities());
+        dissipate_heat(n);
+        // Primordial worlds: an imagined future does not forget. Decaying the
+        // thinker's engrams here forced a copy-on-write of its WHOLE memory
+        // map in every speculative clone (thousands of snapshots each), which
+        // spiked RSS by hundreds of MB on planet-sized maps. Legacy worlds keep
+        // the original behaviour (and their exact state_hash).
+        if (!(ruleset & kRulePrimordial)) decay_minds(n);
+        return;
+    }
+    metabolize(n); dissipate_heat(n); ecology_tick(n);
+    language_tick(clock_.tick()); decay_minds(n); political_drift(n); myth_drift(n);
+    doctrine_drift(n, *this);
+    terrain_wear_decay(n); pollution_decay(n);
+    detonation_drift(n);
+    structural_drift(n); thermal_conduct_drift(n);
 }
 
 // Need drift (TODO §10.1): hunger/thirst/fatigue grow with `metabolism`.
@@ -481,10 +600,8 @@ void World::advance_ticks(std::int64_t n) {
 // ledger explains WHY a need changed, exactly like any interaction.
 World::NeedProps World::need_props() const {
     NeedProps np;
-    auto pid = [&](const char* n) -> PropId {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     np.metabolism = pid("metabolism"); np.hunger = pid("hunger");
     np.thirst = pid("thirst");       np.fatigue = pid("fatigue");
     np.age = pid("age");             np.integrity = pid("integrity");
@@ -504,7 +621,59 @@ World::NeedProps World::need_props() const {
     np.brain_accum = pid("mind_brain_accum");
     np.yield_penalty = pid("yield_penalty");
     np.soil_nutrient = pid("soil_nutrient");
+    np.growth = pid("growth");           np.growth_ticks = pid("growth_ticks");
+    np.irrigation_credit = pid("irrigation_credit");
     return np;
+}
+
+// ---- Phase 17: seasons, trophic ranges & flora seasonality -----------------
+// Clock contract: 1 tick = 1 hour, 24 ticks/day, 28 days/season -> a season
+// is exactly 672 ticks and the year 2688, so season index = (tick/672)%4.
+static std::int64_t eco_season(std::uint64_t tick) {
+    return static_cast<std::int64_t>((tick / 672) % 4);
+}
+// Seasonal climate wave applied to RANGE decisions only: winter bites the
+// growing bands, summer pushes warmth poleward. deci-°C offset added to
+// static terrain temperature — physiology/vector dormancy keep raw fields.
+static std::int64_t eco_season_temp(std::int64_t s) {
+    switch (s) { case 0: return 0; case 1: return 40; case 2: return -20;
+                 default: return -90; }
+}
+// Ticks spent in each season over [from,now] — at most ~n/672+1 segments,
+// so even a huge dormant catch-up stays cheap and exact.
+static void eco_season_counts(std::uint64_t from, std::uint64_t now,
+                              std::int64_t c[4]) {
+    c[0] = c[1] = c[2] = c[3] = 0;
+    for (std::uint64_t p = from; p <= now;) {
+        const std::int64_t s = eco_season(p);
+        std::uint64_t end = ((p / 672) + 1) * 672 - 1;
+        if (end > now) end = now;
+        c[s] += static_cast<std::int64_t>(end - p + 1);
+        p = end + 1;
+    }
+}
+// Diurnal/nocturnal/crepuscular activity gate on the tick's hour.
+static bool eco_phase_active(std::int64_t phase, std::int64_t hour) {
+    switch (phase) {
+        case 1: return hour >= 6 && hour < 18;                 // diurnal
+        case 2: return hour >= 18 || hour < 6;                 // nocturnal
+        case 3: return (hour >= 5 && hour < 8) ||
+                       (hour >= 17 && hour < 20);             // crepuscular
+        default: return true;
+    }
+}
+// Season-weighted regrowth permille for a declared growing_mask
+// (bit s = season s); dormant seasons scale by `dormant`. Linear in the
+// window, so batched dormant catch-up is bit-identical to per-tick.
+static std::int64_t eco_growth_permille(std::int64_t mask, std::int64_t dormant,
+                                        std::uint64_t from, std::uint64_t now) {
+    if (from > now) return 1000;
+    std::int64_t c[4];
+    eco_season_counts(from, now, c);
+    std::int64_t total = 0;
+    for (int s = 0; s < 4; ++s)
+        total += c[s] * (((mask >> s) & 1) ? 1000 : dormant);
+    return total / static_cast<std::int64_t>(now - from + 1);
 }
 
 // Per-entity need drift for dt ticks — the SAME math whether the entity is
@@ -513,15 +682,28 @@ World::NeedProps World::need_props() const {
 // window so a mid-window threshold crossing damages exactly the starving
 // ticks. integrity 0 reaps immediately inside the same causal event.
 bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
-                        CausalEvent& ev) {
+                        CausalEvent& ev, std::uint64_t now) {
     if (dt_u == 0 || !e.alive) return false;
     const std::int64_t dt = static_cast<std::int64_t>(dt_u);
+    // Phase 17: a declared growing_mask (species data, bits = seasons)
+    // scales flora regrowth; off-seasons run at dormant_growth_permille.
+    // The window is season-weighted so batched catch-up stays exact.
+    std::int64_t grow_eff = 1000;
+    {
+        const PropId p_gmask = SIMLAB_PID(props, "growing_mask");
+        if (p_gmask != kNoProp && prop_of(e, p_gmask)) {
+            const PropId p_dorm = SIMLAB_PID(props, "dormant_growth_permille");
+            const std::uint64_t from = dt_u <= now ? now - dt_u + 1 : 0;
+            grow_eff = eco_growth_permille(prop_int(e, p_gmask, 15),
+                p_dorm != kNoProp ? prop_int(e, p_dorm, 400) : 400, from, now);
+        }
+    }
     constexpr std::int64_t kDefaultMetabolism = 2000;
     bool touched = false;
-    auto bump = [&](PropId p, std::int64_t rate) {
-        if (p == kNoProp || !prop_of(e, p)) return;
+    auto bumpd = [&](PropId p, std::int64_t delta) {
+        if (p == kNoProp || !prop_of(e, p) || delta <= 0) return;
         const std::int64_t cur = prop_int(e, p, 0);
-        const std::int64_t nxt = std::min<std::int64_t>(1000, cur + rate * dt);
+        const std::int64_t nxt = std::min<std::int64_t>(1000, cur + delta);
         if (nxt == cur) return;
         StateChange ch;
         ch.entity = e.id; ch.prop = p; ch.had_before = true;
@@ -529,6 +711,9 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
         e.props.set(p, Value::integer(nxt));
         ev.changes.push_back(ch);
         touched = true;
+    };
+    auto bump = [&](PropId p, std::int64_t rate) {
+        bumpd(p, rate * dt);
     };
     if (np.age != kNoProp && !e.genome.loci.empty()) {
         const std::int64_t cur = prop_int(e, np.age, 0);
@@ -554,12 +739,266 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
     const bool has_t = np.thirst != kNoProp && prop_of(e, np.thirst);
     const std::int64_t h_start = has_h ? prop_int(e, np.hunger, 0) : 0;
     const std::int64_t t_start = has_t ? prop_int(e, np.thirst, 0) : 0;
+    // spec 2.2 metabolic brain cost: an active brain's hidden size sets a
+    // calorie overhead — metabolic_overhead = (H*H)>>10. Our hunger rate is
+    // permille/tick with an integer baseline of ~1, so the raw overhead is
+    // accumulated at 1/10 permille granularity in `brain_hunger_accum`
+    // (milli-permille, Euclid-exact like mind_brain_accum): H=64 costs
+    // ~0.4 permille/tick, H=128 ~1.6 — bigger brains plan deeper but
+    // starve faster in scarcity. The same rate feeds the starvation-
+    // threshold math so batched and per-tick drift agree exactly.
+    // `brain_drop` is the window TOTAL in permille (accumulator output) —
+    // it is added to the hunger bump directly, not via the per-tick rate.
+    std::int64_t brain_drop = 0;
+    if (brains_ && has_h) {
+        const auto bit = brains_->slots.find(e.id);
+        if (bit != brains_->slots.end()) {
+            const std::int64_t nn =
+                static_cast<std::int64_t>(bit->second.net.neuron_count);
+            const std::int64_t overhead = nn >> 6;
+            if (overhead > 0) {
+                static thread_local SeqPidCache bh_c_;
+                SeqPid bhp(bh_c_, props);
+                const PropId p_ba = bhp("brain_hunger_accum");
+                if (p_ba != kNoProp) {
+                    const bool had = prop_of(e, p_ba) != nullptr;
+                    const std::int64_t a0 = prop_int(e, p_ba, 0);
+                    const std::int64_t a1 =
+                        a0 + overhead * 100 * static_cast<std::int64_t>(dt_u);
+                    const std::int64_t drop = a1 / 1000;
+                    const std::int64_t rem = a1 % 1000;
+                    brain_drop = drop;
+                    if (rem != a0 || !had) {
+                        StateChange ch;
+                        ch.entity = e.id; ch.prop = p_ba;
+                        ch.had_before = had;
+                        ch.before = had ? Value::integer(a0)
+                                        : Value::integer(0);
+                        ch.after = Value::integer(rem);
+                        e.props.set(p_ba, ch.after);
+                        ev.changes.push_back(ch);
+                        touched = true;
+                    }
+                }
+            }
+        }
+    }
     if (has_need && met > 0) {
-        bump(np.hunger, met / 1000);
-        bump(np.thirst, met / 500);
-        bump(np.fatigue, met / 2000);
+        const std::int64_t h_rate = met / 1000;
+        const std::int64_t t_rate = met / 500;
+        // ALife juvenile runway: growing animals (age < adult_age) accrue
+        // hunger/thirst at `juvenile_need_scale` permille — a biological
+        // growth-metabolism discount, not a behavioral crutch. Fractional
+        // credit persists in need_accum_* props so per-tick and batched
+        // (dormant LOD) drift stay bit-identical.
+        bool juvenile = false;
+        std::int64_t jscale = 1000;
+        // species hydration economy: `thirst_scale` permille scales thirst
+        // drift at EVERY age (default 1000 = no discount). Sapients declare
+        // a lower value so inland migrants get a fair biological window
+        // to reach moisture between watersheds. Composes with the juvenile
+        // growth discount — both are biological traits, not behavior.
+        std::int64_t tscale = 1000;
+        {
+            const PropId p_ad = SIMLAB_PID(props, "adult_age");
+            if (np.age != kNoProp && p_ad != kNoProp &&
+                prop_of(e, np.age) && prop_of(e, p_ad)) {
+                const std::int64_t a = prop_int(e, np.age, 0);
+                const std::int64_t ad = prop_int(e, p_ad, 200);
+                if (ad > 0 && a >= 0 && a < ad) juvenile = true;
+            }
+            if (juvenile) {
+                // species-scoped metabolic discount: only organisms whose
+                // species declares `juvenile_need_scale` get the runway —
+                // absent prop means full adult metabolism from birth.
+                const PropId p_js = SIMLAB_PID(props, "juvenile_need_scale");
+                jscale = (p_js != kNoProp && prop_of(e, p_js))
+                    ? prop_int(e, p_js, 1000) : 1000;
+                if (jscale >= 1000) juvenile = false;
+            }
+            const PropId p_ts = SIMLAB_PID(props, "thirst_scale");
+            tscale = (p_ts != kNoProp && prop_of(e, p_ts))
+                ? prop_int(e, p_ts, 1000) : 1000;
+        }
+        const std::int64_t hscale = juvenile ? jscale : 1000;
+        const std::int64_t tscale_eff =
+            juvenile ? jscale * tscale / 1000 : tscale;
+        std::int64_t jh_acc0 = 0, jt_acc0 = 0;
+        if (hscale < 1000 || tscale_eff < 1000) {
+            const PropId p_ha = SIMLAB_PID(props, "need_accum_hunger");
+            const PropId p_ta = SIMLAB_PID(props, "need_accum_thirst");
+            jh_acc0 = p_ha != kNoProp ? prop_int(e, p_ha, 0) : 0;
+            jt_acc0 = p_ta != kNoProp ? prop_int(e, p_ta, 0) : 0;
+        }
+        // permille applied this window; sub-permille remainder persists
+        auto need_delta = [&](PropId accp, std::int64_t rate,
+                              std::int64_t acc0, std::int64_t scale)
+                -> std::int64_t {
+            if (scale >= 1000 || accp == kNoProp)
+                return rate * dt;
+            const bool had = prop_of(e, accp) != nullptr;
+            const std::int64_t a1 = acc0 + rate * dt * scale;
+            const std::int64_t applied = a1 / 1000;
+            const std::int64_t rem = a1 % 1000;
+            if (rem != acc0 || !had) {
+                StateChange ch;
+                ch.entity = e.id; ch.prop = accp; ch.had_before = had;
+                ch.before = had ? Value::integer(acc0)
+                                : Value::integer(0);
+                ch.after = Value::integer(rem);
+                e.props.set(accp, ch.after);
+                ev.changes.push_back(ch);
+                touched = true;
+            }
+            return applied;
+        };
+        const PropId p_ha = SIMLAB_PID(props, "need_accum_hunger");
+        const PropId p_ta = SIMLAB_PID(props, "need_accum_thirst");
+        const std::int64_t h_win = has_h
+            ? need_delta(p_ha, h_rate, jh_acc0, hscale) : 0;
+        const std::int64_t t_win = has_t
+            ? need_delta(p_ta, t_rate, jt_acc0, tscale_eff) : 0;
+        if (brain_drop == 0) {
+            bumpd(np.hunger, h_win);
+        } else if (has_h) {
+            // metabolic brain tax lands as a flat window total on top of
+            // the metabolic rate (same clamp as bumpd()).
+            const std::int64_t cur = prop_int(e, np.hunger, 0);
+            const std::int64_t nxt = std::min<std::int64_t>(
+                1000, cur + h_win + brain_drop);
+            if (nxt != cur) {
+                StateChange ch;
+                ch.entity = e.id; ch.prop = np.hunger; ch.had_before = true;
+                ch.before = Value::integer(cur);
+                ch.after = Value::integer(nxt);
+                e.props.set(np.hunger, ch.after);
+                ev.changes.push_back(ch);
+                touched = true;
+            }
+        }
+        bumpd(np.thirst, t_win);
+        // conditioning: a trained body accrues baseline fatigue slower
+        // (same effort factor as charge_effort / swim strokes).
+        std::int64_t fat_rate = met / 2000;
+        if (fat_rate > 0) {
+            const PropId p_en = SIMLAB_PID(props, "endurance");
+            if (p_en != kNoProp && prop_of(e, p_en))
+                fat_rate = fat_rate *
+                    (1000 - std::min<std::int64_t>(prop_int(e, p_en, 0), 1000)
+                            * 35 / 100) / 1000;
+        }
+        bump(np.fatigue, fat_rate);
+        // conditioning drift: unabsorbed `exertion` strain dissipates
+        // linearly (batch-exact); with no fresh strain left, `endurance`
+        // fades back toward the genetic `endurance_base` floor through a
+        // milli-permille accumulator — use it or lose it.
+        {
+            static thread_local SeqPidCache cd_c_;
+            SeqPid cdp(cd_c_, props);
+            const PropId p_ex = cdp("exertion");
+            // Ticks of this window still covered by fresh strain: strain
+            // exhausts at 400 milli-units/tick, so only the remainder of
+            // the window counts as idle for disuse decay — this keeps
+            // dt=1 x N bit-identical to dt=N.
+            std::int64_t idle_ticks = dt;
+            if (p_ex != kNoProp) {
+                const bool had_ex = prop_of(e, p_ex) != nullptr;
+                const std::int64_t ex0 = prop_int(e, p_ex, 0);
+                const std::int64_t ex1 =
+                    std::max<std::int64_t>(0, ex0 - 400 * dt);
+                const std::int64_t fresh = ex0 > 0
+                    ? std::min(dt, (ex0 + 399) / 400) : 0;
+                idle_ticks = dt - fresh;
+                if (ex1 != ex0) {
+                    StateChange ch;
+                    ch.entity = e.id; ch.prop = p_ex;
+                    ch.had_before = had_ex;
+                    ch.before = had_ex ? Value::integer(ex0)
+                                       : Value::integer(0);
+                    ch.after = Value::integer(ex1);
+                    e.props.set(p_ex, ch.after);
+                    ev.changes.push_back(ch);
+                    touched = true;
+                }
+            }
+            const PropId p_en2 = cdp("endurance");
+            if (p_en2 != kNoProp && prop_of(e, p_en2) && idle_ticks > 0) {
+                const PropId p_da = cdp("endurance_daccum");
+                if (p_da != kNoProp) {
+                    const bool had_da = prop_of(e, p_da) != nullptr;
+                    const std::int64_t da0 = prop_int(e, p_da, 0);
+                    const std::int64_t da1 = da0 + 20 * idle_ticks;  // 2/100t
+                    const std::int64_t drop = da1 / 1000;
+                    const PropId p_eb = cdp("endurance_base");
+                    const std::int64_t floor_v =
+                        p_eb != kNoProp ? std::min<std::int64_t>(
+                            prop_int(e, p_eb, 0), 1000) : 0;
+                    const std::int64_t en0 = prop_int(e, p_en2, 0);
+                    const std::int64_t en1 = std::max(floor_v, en0 - drop);
+                    const std::int64_t da2 = da1 - drop * 1000;
+                    if (en1 != en0) {
+                        StateChange ch;
+                        ch.entity = e.id; ch.prop = p_en2;
+                        ch.had_before = true;
+                        ch.before = Value::integer(en0);
+                        ch.after = Value::integer(en1);
+                        e.props.set(p_en2, ch.after);
+                        ev.changes.push_back(ch);
+                        touched = true;
+                    }
+                    if (da2 != da0 || !had_da) {
+                        StateChange ch;
+                        ch.entity = e.id; ch.prop = p_da;
+                        ch.had_before = had_da;
+                        ch.before = had_da ? Value::integer(da0)
+                                           : Value::integer(0);
+                        ch.after = Value::integer(da2);
+                        e.props.set(p_da, ch.after);
+                        ev.changes.push_back(ch);
+                        touched = true;
+                    }
+                }
+            }
+        }
+        // tribal doctrine self-seed: crossing a catastrophe threshold
+        // (sepsis, famine) writes a personal taboo immediately — the
+        // survivor carries the myth without needing a witness. Edge-
+        // triggered via a `docseed:` belief marker so it fires once.
+        {
+            auto mi = minds_.find(e.id);
+            if (mi != minds_.end()) {
+                AgentMind& dm = mi->second;
+                auto self_seed = [&](const char* tag, const char* action,
+                                     PropId probe, std::int64_t thr) {
+                    if (probe == kNoProp) return;
+                    const std::string key = std::string("docseed:") + tag;
+                    if (dm.find_belief(key)) return;
+                    if (prop_int(e, probe, 0) < thr) return;
+                    Belief& mb = dm.belief(key);
+                    mb.status = BeliefStatus::Observed;
+                    mb.confidence = 1000;
+                    mb.last_tick = now;
+                    CausalEvent sev;
+                    sev.id = 0;
+                    sev.tick = now;
+                    sev.action = action;
+                    sev.failed = false;
+                    doctrine_from_event(*this, e.id, sev);
+                };
+                static thread_local SeqPidCache ds_c_;
+                SeqPid dsp(ds_c_, props);
+                self_seed("plague", "self_plague",
+                          dsp("infection_level"), 800);
+                self_seed("famine", "self_famine",
+                          dsp("nutrition"), 150);
+            }
+        }
         if (np.integrity != kNoProp) {
-            const std::int64_t rh = met / 1000, rt = met / 500;
+            // starvation onset: per-tick need rate -> ticks until 950.
+            // Juveniles accrue at jscale permille through the Euclid
+            // accumulator, so the crossing uses the exact fractional
+            // trajectory need(t) = cur + floor((acc0 + rate*jscale*t)/1000).
+            const std::int64_t rh = h_rate, rt = t_rate;
             auto first_starving = [&](bool has, std::int64_t cur,
                                       std::int64_t rate) {
                 if (!has) return std::numeric_limits<std::int64_t>::max();
@@ -567,11 +1006,49 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
                 if (rate <= 0) return std::numeric_limits<std::int64_t>::max();
                 return (950 - cur + rate - 1) / rate;    // ceil, 1-indexed
             };
-            const std::int64_t s = std::min(
-                first_starving(has_h, h_start, rh),
-                first_starving(has_t, t_start, rt));
+            auto first_starving_juv = [&](bool has, std::int64_t cur,
+                                          std::int64_t rate,
+                                          std::int64_t acc0) {
+                if (!has) return std::numeric_limits<std::int64_t>::max();
+                if (cur >= 950) return std::int64_t{1};
+                const std::int64_t r = rate * jscale;
+                if (r <= 0) return std::numeric_limits<std::int64_t>::max();
+                const std::int64_t need_pm = (950 - cur) * 1000 - acc0;
+                if (need_pm <= 0) return std::int64_t{1};
+                return (need_pm + r - 1) / r;            // ceil, 1-indexed
+            };
+            const std::int64_t s = juvenile
+                ? std::min(first_starving_juv(has_h, h_start, rh, jh_acc0),
+                           first_starving_juv(has_t, t_start, rt, jt_acc0))
+                : std::min(first_starving(has_h, h_start, rh),
+                           first_starving(has_t, t_start, rt));
             const std::int64_t starving = s <= dt ? dt - s + 1 : 0;
             if (starving > 0) {
+                // spec 2.3: scarcity survival is lineage fitness evidence —
+                // accumulate the endured starving ticks (milli-ticks) on
+                // the survivor; the GenePool ranks by it as tie-break.
+                {
+                    static thread_local SeqPidCache sc_c_;
+                    SeqPid scp(sc_c_, props);
+                    const PropId p_sc = scp("scarcity_survived");
+                    if (p_sc != kNoProp &&
+                        (prop_of(e, p_sc) || minds_.count(e.id))) {
+                        const std::int64_t sc0 = prop_int(e, p_sc, 0);
+                        const std::int64_t sc1 =
+                            std::min<std::int64_t>(1000000000,
+                                sc0 + starving * 1000);
+                        if (sc1 != sc0) {
+                            StateChange sch;
+                            sch.entity = e.id; sch.prop = p_sc;
+                            sch.had_before = true;
+                            sch.before = Value::integer(sc0);
+                            sch.after = Value::integer(sc1);
+                            e.props.set(p_sc, sch.after);
+                            ev.changes.push_back(sch);
+                            touched = true;
+                        }
+                    }
+                }
                 const std::int64_t cur = prop_int(e, np.integrity, 500);
                 const std::int64_t dmg =
                     std::max<std::int64_t>(1, met / 200) * starving;
@@ -652,10 +1129,8 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
     // trade-off that keeps resistance selection from running away: a
     // hyper-immune lineage pays for every allele it keeps.
     if (np.energy != kNoProp) {
-        auto ipid = [&](const char* n) {
-            const PropertyDef* d = props.find_name(n);
-            return d ? d->id : kNoProp;
-        };
+        static thread_local SeqPidCache ipid_c_;
+    SeqPid ipid(ipid_c_, props);
         const PropId ipb = ipid("immune_power_base"),
                      ict = ipid("immune_cost_threshold"),
                      icp = ipid("immune_cost_permille"),
@@ -703,6 +1178,60 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
             }
         }
     }
+    // CL-1 brain work (Phase 3): MACs spent by brain_decide() since the
+    // last pass are billed here — inside the causal metabolize event, so
+    // ledger replay sees the energy cost. `mind_brain_work` records the
+    // cumulative MAC ledger; `mind_brain_metabolic_cost` prices each MAC
+    // (permille-microJ). mac_frac keeps the sub-unit remainder so batched
+    // and per-tick evaluation agree. Speculative clones share brains_ but
+    // must not drain the real store's pending counters.
+    if (!speculative && brains_ && np.energy != kNoProp &&
+        prop_of(e, np.energy)) {
+        auto bit = brains_->slots.find(e.id);
+        if (bit != brains_->slots.end() && bit->second.mac_pending > 0) {
+            BrainSlot& bs = bit->second;
+            static thread_local SeqPidCache bw_c_;
+            SeqPid bw(bw_c_, props);
+            const PropId pwork = bw("mind_brain_work");
+            const std::int64_t macs = bs.mac_pending;
+            bs.mac_pending = 0;
+            if (pwork != kNoProp && prop_of(e, pwork)) {
+                const std::int64_t w0 = prop_int(e, pwork, 0);
+                const std::int64_t w1 = w0 + macs;
+                StateChange ch;
+                ch.entity = e.id; ch.prop = pwork; ch.had_before = true;
+                ch.before = Value::integer(w0);
+                ch.after = Value::integer(w1);
+                e.props.set(pwork, Value::integer(w1));
+                ev.changes.push_back(ch);
+                touched = true;
+            }
+            const std::int64_t bcost = np.mind_brain_cost != kNoProp
+                ? prop_int(e, np.mind_brain_cost, 15) : 15;
+            if (bcost > 0) {
+                // macs * bcost / 100000 energy units per MAC-lot, remainder
+                // carried in mac_frac (permille-of-a-unit granularity).
+                bs.mac_frac += macs * bcost;
+                const std::int64_t drop = bs.mac_frac / 100000;
+                bs.mac_frac %= 100000;
+                if (drop > 0) {
+                    const Value* en = prop_of(e, np.energy);
+                    const std::int64_t nxt =
+                        std::max<std::int64_t>(0, en->i - drop);
+                    if (nxt != en->i) {
+                        StateChange ch;
+                        ch.entity = e.id; ch.prop = np.energy;
+                        ch.had_before = true;
+                        ch.before = Value::integer(en->i);
+                        ch.after = Value::integer(nxt);
+                        e.props.set(np.energy, Value::integer(nxt));
+                        ev.changes.push_back(ch);
+                        touched = true;
+                    }
+                }
+            }
+        }
+    }
     // Flora fruit drift — an ecological process independent of `metabolism`
     // (plants do not eat) and, crucially, independent of the plant's own
     // `integrity`: fruit on the branch has a lifespan, the bush does not.
@@ -738,7 +1267,10 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
                         std::clamp<std::int64_t>(1000 - dev * 4, 0, 1000);
                     env = moist * tf / 1000;
                 }
-                net += prop_int(e, np.regrow_rate, 0) * env / 1000;
+                std::int64_t grow =
+                    prop_int(e, np.regrow_rate, 0) * env / 1000;
+                grow = grow * grow_eff / 1000;
+                net += grow;
             }
             if (has_frot && cur > 0)      // nothing left to rot at 0
                 net -= prop_int(e, np.fruit_decay_rate, 0);
@@ -771,6 +1303,41 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
             }
         }
     }
+    // Cultivation (Phase 18): `growth` accrues toward `growth_ticks` — a
+    // sown crop is barren until mature. `irrigation_credit` is watered-soil
+    // time left; it burns down linearly and lifts the effective moisture
+    // the fruit drift reads below. Both are plain integer props advanced
+    // by dt, so batched dormant catch-up is bit-identical to per-tick.
+    if (np.growth != kNoProp && np.growth_ticks != kNoProp &&
+        prop_of(e, np.growth) && prop_of(e, np.growth_ticks)) {
+        const std::int64_t gt = prop_int(e, np.growth_ticks, 0);
+        const std::int64_t g0 = prop_int(e, np.growth, 0);
+        if (gt > 0 && g0 < gt) {
+            const std::int64_t g1 = std::min(gt, g0 + dt);
+            StateChange ch;
+            ch.entity = e.id; ch.prop = np.growth;
+            ch.had_before = true;
+            ch.before = Value::integer(g0);
+            ch.after = Value::integer(g1);
+            e.props.set(np.growth, ch.after);
+            ev.changes.push_back(ch);
+            touched = true;
+        }
+        if (np.irrigation_credit != kNoProp && prop_of(e, np.irrigation_credit)) {
+            const std::int64_t ic0 = prop_int(e, np.irrigation_credit, 0);
+            if (ic0 > 0) {
+                const std::int64_t ic1 = std::max<std::int64_t>(0, ic0 - dt);
+                StateChange ch;
+                ch.entity = e.id; ch.prop = np.irrigation_credit;
+                ch.had_before = true;
+                ch.before = Value::integer(ic0);
+                ch.after = Value::integer(ic1);
+                e.props.set(np.irrigation_credit, ch.after);
+                ev.changes.push_back(ch);
+                touched = true;
+            }
+        }
+    }
     // Fruiting flora — two-layer food drift. `fruit_count` on the branch
     // regrows toward `max_fruit` at `fruit_regrow_rate` (env-scaled like
     // quantity regrowth) and spoils at `fruit_spoil_rate` — floored at 0,
@@ -790,9 +1357,17 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
             std::int64_t net = 0;    // milli-units per tick, signed
             if (has_freg && cur < mx) {
                 std::int64_t env = 500;
+                std::int64_t poll = 0;   // spec 2.1: soot chokes regrowth
                 if (!terrain.empty() && terrain.contains(e.pos)) {
-                    const std::int64_t moist =
+                    poll = terrain.pollution_at(e.pos);
+                    std::int64_t moist =
                         std::clamp<std::int64_t>(terrain.moist_at(e.pos), 0, 1000);
+                    // watered soil (Phase 18): `irrigation_credit` ticks of
+                    // irrigation lift the moisture this plant's fruit drift
+                    // sees — a channelled field fruits where rain will not.
+                    if (np.irrigation_credit != kNoProp)
+                        moist = std::max(moist,
+                            prop_int(e, np.irrigation_credit, 0) > 0 ? 950 : moist);
                     const std::int64_t temp = terrain.temp_at(e.pos);
                     const std::int64_t dev = temp > 200 ? temp - 200 : 200 - temp;
                     const std::int64_t tf =
@@ -801,6 +1376,19 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
                 }
                 std::int64_t regen =
                     prop_int(e, np.fruit_regrow_rate, 0) * env / 1000;
+                regen = regen * grow_eff / 1000;
+                // spec 2.1: pollution permille halves regrowth at 1000 —
+                // soot is World Truth read straight off the terrain cell.
+                if (poll > 0)
+                    regen = regen * (1000 - poll / 2) / 1000;
+                // juvenile plants (Phase 18): `growth` below `growth_ticks`
+                // means the crop has not fruited yet — sowing is an
+                // investment, not an instant harvest.
+                if (np.growth_ticks != kNoProp &&
+                    prop_of(e, np.growth_ticks)) {
+                    const std::int64_t gt = prop_int(e, np.growth_ticks, 0);
+                    if (gt > 0 && prop_int(e, np.growth, 0) < gt) regen = 0;
+                }
                 // Phase 11.2: blight yield penalty and ash-fertilized soil
                 // modulate the same rate — both World-Truth props, both
                 // constant across a drift window (LOD-safe).
@@ -867,9 +1455,30 @@ bool World::drift_needs(Entity& e, std::uint64_t dt_u, const NeedProps& np,
     if (np.decay_rate != kNoProp && np.decay_credit != kNoProp &&
         np.integrity != kNoProp && prop_of(e, np.integrity)) {
         const Value* dv = prop_of(e, np.decay_rate);
-        const std::int64_t rate = dv && (dv->type == ValType::Integer ||
-                                         dv->type == ValType::Fixed)
+        std::int64_t rate = dv && (dv->type == ValType::Integer ||
+                                   dv->type == ValType::Fixed)
             ? dv->i : 0;
+        // Granary seal (Phase 18): a contained good inside a sealed store
+        // (`part_of` an enclosure carrying `granary_seal`) rots slower —
+        // dry, dark storage is what makes a surplus survive to winter.
+        if (rate > 0) {
+            const PropId p_cont = SIMLAB_PID(props, "contained");
+            const PropId p_seal = SIMLAB_PID(props, "granary_seal");
+            if (p_cont != kNoProp && p_seal != kNoProp) {
+                const Value* cv = prop_of(e, p_cont);
+                if (cv && cv->type == ValType::Boolean && cv->b) {
+                    for (const Relation& rel : relations_of(e.id, "part_of")) {
+                        const EntityId hid = rel.a == e.id ? rel.b : rel.a;
+                        const Entity* host = find(hid);
+                        if (!host || !host->alive) continue;
+                        const std::int64_t seal = prop_int(*host, p_seal, 0);
+                        if (seal > 0)
+                            rate = rate * (1000 - std::min<std::int64_t>(seal, 900)) / 1000;
+                        break;
+                    }
+                }
+            }
+        }
         if (rate > 0) {
             const std::int64_t cur = prop_int(e, np.integrity, 0);
             const std::int64_t c0 = prop_int(e, np.decay_credit, 0);
@@ -972,17 +1581,19 @@ void World::flush_needs(const std::vector<EntityId>& ids) {
         if (pending > 1 && physiology_coupled(e)) {
             for (std::uint64_t k = 0; k < pending && e.alive; ++k) {
                 const std::uint64_t sub_now = now - pending + k + 1;
-                if (drift_needs(e, 1, np, ev)) drifted = true;
+                if (drift_needs(e, 1, np, ev, sub_now)) drifted = true;
                 anatomy_drift(e, 1, sub_now, ev, shed_pools, &drift_spawns);
                 epidemiology_drift(e, 1, sub_now, ev, drift_spawns);
+                morale_drift(e, 1, ev);
             }
         } else {
-            drifted = drift_needs(e, pending, np, ev);
+            drifted = drift_needs(e, pending, np, ev, now);
             // Phase 10: circulation runs for every living entity that carries
             // blood_volume — independent of the need-prop prefilter above.
             anatomy_drift(e, pending, now, ev, shed_pools, &drift_spawns);
             epidemiology_drift(e, static_cast<std::int64_t>(pending), now, ev,
                                drift_spawns);
+            morale_drift(e, pending, ev);
         }
         if (drifted || ev.changes.size() != chg0) {
             ev.participants.push_back(e.id);
@@ -993,8 +1604,7 @@ void World::flush_needs(const std::vector<EntityId>& ids) {
     // shed waste lands as material entities — World Truth grows causally
     // inside the same metabolize event (blood pools, feces, urine).
     if (!shed_pools.empty()) {
-        const PropId qty = props.find_name("quantity")
-            ? props.find_name("quantity")->id : kNoProp;
+        const PropId qty = SIMLAB_PID(props, "quantity");
         for (const ShedPool& sp : shed_pools) {
             PropertyBag pb;
             if (qty != kNoProp) pb.set(qty, Value::integer(sp.amount));
@@ -1039,12 +1649,9 @@ const std::vector<PropId>& World::observable_props() const {
 // keep the edge as anatomical record; `severed` is the detach truth).
 // Numerator = attached (severed==0), alive, integrity>0. No anatomy -> 1000.
 std::int64_t World::anatomy_function(EntityId body, const char* role) const {
-    const PropId role_p = props.find_name("part_role")
-        ? props.find_name("part_role")->id : kNoProp;
-    const PropId sev_p = props.find_name("severed")
-        ? props.find_name("severed")->id : kNoProp;
-    const PropId integ_p = props.find_name("integrity")
-        ? props.find_name("integrity")->id : kNoProp;
+    const PropId role_p = SIMLAB_PID(props, "part_role");
+    const PropId sev_p = SIMLAB_PID(props, "severed");
+    const PropId integ_p = SIMLAB_PID(props, "integrity");
     if (role_p == kNoProp) return 1000;
     std::int64_t total = 0, func = 0;
     for (const Relation& rel : relations_of(body, "part_of")) {
@@ -1071,10 +1678,8 @@ void World::anatomy_drift(Entity& e, std::uint64_t dt_u, std::uint64_t now,
                           std::vector<SpawnSpec>* xspawns) {
     if (dt_u == 0 || !e.alive) return;
     const std::int64_t dt = static_cast<std::int64_t>(dt_u);
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId bv_p = pid("blood_volume"), ba_p = pid("blood_accum"),
                  br_p = pid("bleed_rate"), bac_p = pid("bleed_accum"),
                  cs_p = pid("consciousness"), integ_p = pid("integrity"),
@@ -1159,13 +1764,14 @@ void World::anatomy_drift(Entity& e, std::uint64_t dt_u, std::uint64_t now,
         // environmental contamination: worst filth material near the body
         std::int64_t env_contam = 0;
         {
-            const std::int64_t r2 = 96 * 96;
-            for (const auto& ep : entities) {
-                const Entity& o = *ep;
-                if (!o.alive || o.id == e.id) continue;
-                if (dist2(o.pos, e.pos) > r2) continue;
-                env_contam = std::max(env_contam, prop_int(o, contam_p, 0));
-            }
+            // spatial query returns the same dist2<=96^2 set as the old
+            // full-entity scan (max is order-free); alive check kept.
+            spatial.for_each_within(e.pos, 96, [&](EntityId oid) {
+                if (oid == e.id) return;
+                const Entity* op = find(oid);
+                if (!op || !op->alive) return;
+                env_contam = std::max(env_contam, prop_int(*op, contam_p, 0));
+            });
         }
         const std::int64_t energy_r = std::max<std::int64_t>(
             300, prop_int(e, pid("energy"), 60000) / 40);
@@ -1677,6 +2283,36 @@ void World::anatomy_drift(Entity& e, std::uint64_t dt_u, std::uint64_t now,
                 env_t = terrain.temp_at(e.pos);
                 env_m = terrain.moist_at(e.pos);
             }
+            // Phase 12.4: a roofed shell damps the environment toward the
+            // occupant's set-point by its achieved insulation_factor —
+            // shelter is physics (enclosure_ratio x shell material), not a
+            // flag. Innermost footprint wins.
+            {
+                const PropId p_ins = SIMLAB_PID(props, "insulation_factor");
+                const PropId p_rad2 = SIMLAB_PID(props, "footprint_radius");
+                if (p_ins != kNoProp && p_rad2 != kNoProp) {
+                    std::int64_t best_ins = 0, best_r = INT64_MAX;
+                    for (const auto& sep : entities) {
+                        const Entity& s = *sep;
+                        if (!s.alive || s.kind_name != SIMLAB_KIND("enclosure"))
+                            continue;
+                        const std::int64_t r = prop_int(s, p_rad2, 0);
+                        if (r <= 0) continue;
+                        const std::int64_t dx = s.pos.x - e.pos.x;
+                        const std::int64_t dy = s.pos.y - e.pos.y;
+                        if (dx * dx + dy * dy > r * r) continue;
+                        if (r < best_r) {
+                            best_r = r;
+                            best_ins = prop_int(s, p_ins, 0);
+                        }
+                    }
+                    if (best_ins > 0) {
+                        env_t = normal + (env_t - normal) *
+                                (1000 - best_ins) / 1000;
+                        env_m = env_m * (1000 - best_ins / 2) / 1000;
+                    }
+                }
+            }
             const std::int64_t energy_r = prop_int(e, energy_p, 60000);
             std::int64_t pull = (1000 - therm);
             if (env_t < normal - 10)
@@ -1687,7 +2323,33 @@ void World::anatomy_drift(Entity& e, std::uint64_t dt_u, std::uint64_t now,
                     (env_t - normal - 10));
             if (env_m > 700) pull += 60;
             if (!terrain.empty() && terrain.contains(e.pos) &&
-                terrain.is_water(e.pos)) pull += 80;
+                terrain.is_water(e.pos)) {
+                pull += 80;
+                // Primordial immersion: a ford wets ankles, a swim floods
+                // the chest — deeper water exposes more of the body, so the
+                // core is pulled toward the water's temperature harder.
+                // Wade-depth keeps the flat bonus; anyone aboard a craft
+                // is not immersed (same depth rule as lawutil::water_depth).
+                if ((ruleset & kRulePrimordial) != 0) {
+                    const std::size_t wi = terrain.index(e.pos);
+                    const std::uint8_t wt = terrain.water[wi];
+                    std::int64_t dep = 0;
+                    if (wt == 2) dep = 12;                       // river
+                    else if (wt == 1) {                          // sea / lake
+                        const std::int64_t below =
+                            static_cast<std::int64_t>(gen_sea_level) -
+                            terrain.elevation[wi];
+                        dep = below <= 0 ? 40
+                                         : std::max<std::int64_t>(20, below);
+                    }
+                    bool immersed = dep > 25;
+                    if (immersed)
+                        for (const Relation& ar : relations_of(e.id, "aboard"))
+                            if (ar.a == e.id) { immersed = false; break; }
+                    if (immersed)
+                        pull += std::min<std::int64_t>(140, (dep - 25) * 2);
+                }
+            }
             if (energy_r < 20000) pull += 120;
             pull = std::min<std::int64_t>(1000, pull);
             std::int64_t target = normal +
@@ -1710,14 +2372,14 @@ void World::anatomy_drift(Entity& e, std::uint64_t dt_u, std::uint64_t now,
             // hypothermia — the dose makes the poison, emergently.
             bool cool_near = false;
             {
-                const std::int64_t r2 = 24 * 24;
-                for (const auto& ep : entities) {
-                    const Entity& o = *ep;
-                    if (!o.alive || o.id == e.id) continue;
-                    if (dist2(o.pos, e.pos) > r2) continue;
+                // same within-24 set as the old full scan; `any` is order-free
+                spatial.for_each_within(e.pos, 24, [&](EntityId oid) {
+                    if (cool_near || oid == e.id) return;
+                    const Entity* op = find(oid);
+                    if (!op || !op->alive) return;
                     if (ap_p != kNoProp &&
-                        prop_int(o, ap_p, 0) >= 400) { cool_near = true; break; }
-                }
+                        prop_int(*op, ap_p, 0) >= 400) cool_near = true;
+                });
             }
             if (cool_near)
                 target = fever_active ? normal
@@ -1793,7 +2455,7 @@ void World::anatomy_drift(Entity& e, std::uint64_t dt_u, std::uint64_t now,
         std::int64_t sig_slot[8];
         int sig_n = 0;
         for (int i = 0; i < 8; ++i) {
-            const PropId sp = pid(("immune_sig" + std::to_string(i)).c_str());
+            const PropId sp = pid(kImmuneSigNames[i]);
             sig_slot[i] = sp != kNoProp && prop_of(e, sp)
                 ? prop_int(e, sp, 0) : -1;
         }
@@ -2008,14 +2670,14 @@ void World::anatomy_drift(Entity& e, std::uint64_t dt_u, std::uint64_t now,
             // pressure, keeping the common path cheap.
             std::int64_t env_mut = 0;
             {
-                const std::int64_t r2 = 64 * 64;
-                for (const auto& ep : entities) {
-                    const Entity& o = *ep;
-                    if (!o.alive || o.id == e.id) continue;
-                    if (dist2(o.pos, e.pos) > r2) continue;
+                // same within-64 set as the old full scan; max is order-free
+                spatial.for_each_within(e.pos, 64, [&](EntityId oid) {
+                    if (oid == e.id) return;
+                    const Entity* op = find(oid);
+                    if (!op || !op->alive) return;
                     if (mu_p != kNoProp)
-                        env_mut = std::max(env_mut, prop_int(o, mu_p, 0));
-                }
+                        env_mut = std::max(env_mut, prop_int(*op, mu_p, 0));
+                });
             }
             const std::int64_t dr = std::max<std::int64_t>(1,
                 prop_int(e, dr_p, 1000));
@@ -2198,6 +2860,93 @@ void World::anatomy_drift(Entity& e, std::uint64_t dt_u, std::uint64_t now,
                     mit->second.neuro.panic + dt * 2);
         }
     }
+    // ---- respiration (CL-1 Phase 3): O2 exchange, land vs water ------------
+    // Opt-in like flora drift: only entities CARRYING `oxygen` respire.
+    // Exchange rate scales with the expressed organ gain — `organ_lung_gain`
+    // on land (depth <= kWadeDepth), `organ_gill_gain` submerged — minus a
+    // flat metabolic O2 cost, so an organ-less diver slowly suffocates and
+    // a weak lung slowly tires on land. Organ upkeep is priced in `energy`
+    // proportional to (lung+gill): running BOTH is expensive, which is the
+    // trade-off that makes amphibian generalists pay for their flexibility.
+    // Organ expression is read from genome loci first (heritable), then
+    // props — the same lookup order brain_locus uses. `resp_accum` is the
+    // Euclid remainder for the upkeep drain; O2 itself is integer permille
+    // and moves linearly, so dt-batching is exact.
+    {
+        const PropId ox_p = pid("oxygen"),
+                     lg_p = pid("organ_lung_gain"),
+                     gg_p = pid("organ_gill_gain"),
+                     ra_p = pid("resp_accum"),
+                     pain_p2 = pid("pain_level");
+        if (ox_p != kNoProp && prop_of(e, ox_p)) {
+            auto expr = [&](PropId p) -> std::int64_t {
+                if (p == kNoProp) return 0;
+                if (const std::int64_t* v = e.genome.get(p)) return *v;
+                return prop_int(e, p, 0);
+            };
+            const std::int64_t lung = expr(lg_p);
+            const std::int64_t gill = expr(gg_p);
+            {
+                const std::int64_t submerged =
+                    lawutil::water_depth(*this, e.pos);
+                const bool under = submerged > lawutil::kWadeDepth;
+                // exchange permille/tick: gain*50/1000 - 4 baseline cost —
+                // applied even with NO organs (gain 0 -> -4/tick suffocation)
+                const std::int64_t gain = under ? gill : lung;
+                const std::int64_t exch = gain * 50 / 1000 - 4;
+                const std::int64_t ox0 = prop_int(e, ox_p, 1000);
+                if (exch != 0) {
+                    const std::int64_t nox =
+                        std::max<std::int64_t>(0,
+                            std::min<std::int64_t>(1000, ox0 + exch * dt));
+                    if (nox != ox0) change(ox_p, ox0, nox);
+                }
+            }
+            if (lung > 0 || gill > 0) {
+                // organ upkeep: (lung+gill)/50 energy units per tick
+                if (ra_p != kNoProp && energy_p != kNoProp &&
+                    prop_of(e, ra_p) && prop_of(e, energy_p)) {
+                    const std::int64_t upkeep = lung + gill;
+                    if (upkeep > 0) {
+                        std::int64_t acc = prop_int(e, ra_p, 0) + upkeep * dt;
+                        const std::int64_t drop = acc / 50;
+                        acc %= 50;
+                        if (drop > 0) {
+                            const std::int64_t en0 = prop_int(e, energy_p, 0);
+                            change(energy_p, en0,
+                                   std::max<std::int64_t>(0, en0 - drop));
+                        }
+                        change(ra_p, prop_int(e, ra_p, 0), acc);
+                    }
+                }
+            }
+            // hypoxia: O2 < 350 -> blood loss + consciousness decay + pain.
+            // Pain deltas already pump neuro panic/rage and forge negative
+            // engrams in learn_from_event — the CL-1 brain feels suffocation
+            // as affect, not as a labelled state.
+            const std::int64_t ox_now = prop_int(e, ox_p, 1000);
+            if (ox_now < 350) {
+                const std::int64_t deficit = 350 - ox_now;
+                if (bv_p != kNoProp && prop_of(e, bv_p)) {
+                    const std::int64_t bv0 = prop_int(e, bv_p, 500);
+                    change(bv_p, bv0,
+                           std::max<std::int64_t>(0,
+                               bv0 - deficit * dt / 200));
+                }
+                if (cs_p != kNoProp && prop_of(e, cs_p)) {
+                    const std::int64_t cs0 = prop_int(e, cs_p, 1000);
+                    change(cs_p, cs0,
+                           std::max<std::int64_t>(0,
+                               cs0 - deficit * dt / 300));
+                }
+                if (pain_p2 != kNoProp && prop_of(e, pain_p2)) {
+                    const std::int64_t pp0 = prop_int(e, pain_p2, 0);
+                    change(pain_p2, pp0,
+                           std::min<std::int64_t>(1000, pp0 + deficit * dt / 100));
+                }
+            }
+        }
+    }
     // hypovolemic shock: no blood -> clinical death, same reap rule.
     if (nbv <= 0 && integ_p != kNoProp && prop_of(e, integ_p)) {
         change(integ_p, prop_int(e, integ_p, 0), 0);
@@ -2236,12 +2985,99 @@ void World::commit_drift_spawns(CausalEvent& ev,
 // and diverges from per-tick evaluation; coupled entities therefore replay
 // pending ticks one-by-one (rare — only carriers of active infections,
 // growing tumours, tissue infection, or toxin near feedback thresholds).
+// Phase 12.6 combat morale: drifts toward a TARGET set by the soldier's
+// real situation — hunger, pain, a leader it defers to standing near, a
+// supply line (stocked depot reached directly or along a worn trail) and
+// the community's sung epics it carries in memory. 5 permille per tick
+// toward the target; < 200 routs, >= 400 rallies. Pure function of state
+// that is frozen during advance_ticks (positions, depot stock, beliefs), with
+// hunger/pain stepped tick-wise via physiology_coupled -> LOD-exact.
+void World::morale_drift(Entity& e, std::uint64_t ticks, CausalEvent& ev) {
+    if (!e.alive || ticks == 0) return;
+    static thread_local SeqPidCache c_;
+    SeqPid pid(c_, props);
+    const PropId wt_p = pid("war_target"), cm_p = pid("combat_morale"),
+                 ro_p = pid("routed"), sd_p = pid("supply_depot_link"),
+                 hu_p = pid("hunger"), pa_p = pid("pain_level"),
+                 cr_p = pid("communicate_range"), fr_p = pid("footprint_radius"),
+                 nu_p = pid("nutrition"), q_p = pid("quantity"),
+                 og_p = pid("oral_genre");
+    if (wt_p == kNoProp || cm_p == kNoProp || prop_int(e, wt_p, 0) <= 0) return;
+    std::int64_t target = 500;
+    const AgentMind* m = find_mind(e.id);
+    // a leader it defers to, within earshot
+    if (m) {
+        EntityId lead = kNoEntity; std::int64_t best = 399;
+        for (const auto& [k, b] : m->beliefs)
+            if (k.rfind("defer_to:", 0) == 0 && b.confidence > best) {
+                try { lead = static_cast<EntityId>(std::stoull(k.substr(9))); }
+                catch (...) { continue; }
+                best = b.confidence;
+            }
+        const Entity* le = lead != kNoEntity ? find(lead) : nullptr;
+        const std::int64_t cr = cr_p != kNoProp ? prop_int(e, cr_p, 400) : 400;
+        if (le && le->alive && dist2(le->pos, e.pos) <= cr * cr) target += 150;
+    }
+    // supply line: a stocked depot reached directly or along a worn trail
+    const std::int64_t depot = sd_p != kNoProp ? prop_int(e, sd_p, 0) : 0;
+    if (depot > 0) {
+        const Entity* de = find(static_cast<EntityId>(depot));
+        if (de && de->alive && de->kind_name == SIMLAB_KIND("enclosure")) {
+            const std::int64_t rad = fr_p != kNoProp ? prop_int(*de, fr_p, 0) : 0;
+            bool stocked = false;
+            for (const EntityId id : entities_near(de->pos, rad)) {
+                const Entity* g = find(id);
+                if (!g || !g->alive || g->id == e.id) continue;
+                if (nu_p != kNoProp && prop_int(*g, nu_p, 0) > 0 &&
+                    (q_p == kNoProp || !g->props.get(q_p) || prop_int(*g, q_p, 0) > 0)) {
+                    stocked = true; break;
+                }
+            }
+            const bool at_depot = dist2(de->pos, e.pos) <= rad * rad;
+            const bool on_trail = !terrain.empty() && terrain.contains(e.pos) &&
+                                  terrain.wear_at(e.pos) >= 100;
+            if (stocked && (at_depot || on_trail)) target += 150;
+        }
+    }
+    const std::int64_t hunger = hu_p != kNoProp ? prop_int(e, hu_p, 0) : 0;
+    if (hunger >= 700) target -= 500;          // starving: no leader holds them
+    else if (hunger >= 500) target -= 200;
+    if (pa_p != kNoProp) target -= prop_int(e, pa_p, 0) / 3;
+    // a sung epic in memory steadies the ranks
+    if (m && og_p != kNoProp) {
+        for (const auto& [k, b] : m->beliefs) {
+            if (k.rfind("lex:", 0) != 0 || b.confidence < 500) continue;
+            EntityId le = kNoEntity;
+            try { le = static_cast<EntityId>(std::stoull(k.substr(4))); } catch (...) { continue; }
+            const Entity* lx = find(le);
+            const Value* gv = lx ? prop_of(*lx, og_p) : nullptr;
+            if (gv && gv->type == ValType::Text && !gv->s.empty()) { target += 100; break; }
+        }
+    }
+    target = std::clamp<std::int64_t>(target, 0, 1000);
+    const std::int64_t cur0 = prop_int(e, cm_p, 500);
+    std::int64_t cur = cur0;
+    for (std::uint64_t k = 0; k < ticks && cur != target; ++k)
+        cur += std::clamp<std::int64_t>(target - cur, -5, 5);
+    auto set_int = [&](PropId p, std::int64_t before, std::int64_t after) {
+        if (p == kNoProp || before == after) return;
+        StateChange ch; ch.entity = e.id; ch.prop = p;
+        ch.had_before = prop_of(e, p) != nullptr;
+        ch.before = Value::integer(before); ch.after = Value::integer(after);
+        e.props.set(p, ch.after);
+        ev.changes.push_back(ch);
+    };
+    set_int(cm_p, cur0, cur);
+    const std::int64_t ro0 = ro_p != kNoProp ? prop_int(e, ro_p, 0) : 0;
+    std::int64_t ro = ro0;
+    if (cur < 200) ro = 1; else if (cur >= 400) ro = 0;
+    set_int(ro_p, ro0, ro);
+}
+
 bool World::physiology_coupled(const Entity& e) const {
     if (!e.alive) return false;
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId pl_p = pid("pathogen_load"),
                  nm_p = pid("neoplasm_mass"),
                  nsa_p = pid("neoplasm_seed_accum"),
@@ -2267,6 +3103,12 @@ bool World::physiology_coupled(const Entity& e) const {
             (inf_p != kNoProp && prop_int(*p, inf_p, 0) > 0))
             return true;
     }
+    // soldiers on campaign (Phase 12.6): morale follows hunger tick by tick,
+    // so a batched catch-up must replay per tick to stay bit-identical.
+    {
+        const PropId wt_p = SIMLAB_PID(props, "war_target");
+        if (wt_p != kNoProp && prop_int(e, wt_p, 0) > 0) return true;
+    }
     // toxin approaching the oncogenic threshold — the neoplasm risk term
     // flips mid-batch otherwise.
     if (tox_p != kNoProp && prop_int(e, tox_p, 0) > 300) return true;
@@ -2282,10 +3124,8 @@ void World::queue_infection(std::vector<SpawnSpec>& out, EntityId host,
                             std::int64_t strain_eid, std::int64_t load) {
     Entity* h = find(host);
     if (!h) return;
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId ps_p = pid("pathogen_strain"),
                  pl_p = pid("pathogen_load"),
                  ab_p = pid("antibody_level"),
@@ -2327,10 +3167,8 @@ void World::queue_infection(std::vector<SpawnSpec>& out, EntityId host,
 bool World::host_immune_to(EntityId host, std::int64_t strain_id) const {
     const Entity* st = find(static_cast<EntityId>(strain_id));
     if (!st || !st->alive) return false;
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId ag_p = pid("antigen_signature"),
                  ics_p = pid("immune_count");
     if (ag_p == kNoProp) return false;
@@ -2342,7 +3180,7 @@ bool World::host_immune_to(EntityId host, std::int64_t strain_id) const {
         ? static_cast<int>(std::min<std::int64_t>(8, prop_int(*h, ics_p, 0)))
         : 0;
     for (int i = 0; i < n; ++i) {
-        const PropId sp = pid(("immune_sig" + std::to_string(i)).c_str());
+        const PropId sp = pid(kImmuneSigNames[i]);
         if (sp != kNoProp && prop_of(*h, sp) &&
             prop_int(*h, sp, 0) == ag)
             return true;
@@ -2355,10 +3193,8 @@ void World::epidemiology_drift(Entity& e, std::int64_t pending,
                                std::vector<SpawnSpec>& out) {
     (void)now;
     if (pending <= 0 || !e.alive) return;
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId ps_p = pid("pathogen_strain"),
                  sa_p = pid("shed_accum"),
                  sr_p = pid("strain_ref"),
@@ -2521,6 +3357,14 @@ void World::epidemiology_drift(Entity& e, std::int64_t pending,
 }
 
 void World::metabolize(std::int64_t dt) {
+    // env-drift opt-in props, resolved once per call (not per entity)
+    static thread_local SeqPidCache env_c_;
+    std::vector<PropId> env_pids;
+    {
+        SeqPid ep(env_c_, props);
+        for (const char* en : kEnvPropNames) env_pids.push_back(ep(en));
+    }
+    const PropId symbiont_p = SIMLAB_PID(props, "symbiont_signature");
     (void)dt;   // per-entity pending time replaces the bulk dt (Phase 9 LOD)
     const NeedProps np = need_props();
     const PropertyDef* idv_d = props.find_name("is_disease_vector");
@@ -2553,9 +3397,14 @@ void World::metabolize(std::int64_t dt) {
                 .push_back(me->pos);
         }
     }
+    const std::int64_t dormant_stride =
+        kDormantStride * lod_stride_;
     const std::int64_t lod_r2 = kLodRadius * kLodRadius;
     auto is_active = [&](const Entity& e) {
         if (minds_.count(e.id)) return true;
+        // warp LOD: only minds stay hot — every other entity batches its
+        // drift into the dormant catch-up path (accumulator-exact dt).
+        if (lod_stride_ > 1) return false;
         const std::int64_t cx = cell_of(e.pos.x), cy = cell_of(e.pos.y);
         for (std::int64_t ax = cx - 1; ax <= cx + 1; ++ax)
             for (std::int64_t ay = cy - 1; ay <= cy + 1; ++ay) {
@@ -2585,15 +3434,18 @@ void World::metabolize(std::int64_t dt) {
                 if (p != kNoProp && md.props.count(p)) {
                     mat_need_flags_[md.id - 1] = 1; break;
                 }
-        for (const char* en : kEnvPropNames) {
-            const PropertyDef* ed = props.find_name(en);
-            if (!ed) continue;
+        for (const PropId edp : env_pids) {
+            if (edp == kNoProp) continue;
             for (const MaterialDef& md : materials.defs())
-                if (md.props.count(ed->id)) {
+                if (md.props.count(edp)) {
                     mat_need_flags_[md.id - 1] = 1; break;
                 }
         }
     }
+
+    // Phase 12.2: entities carrying ONLY economic props still need a pass
+    const PropId econ_poss = SIMLAB_PID(props, "possessed_by");
+    const PropId econ_theft = SIMLAB_PID(props, "theft_flag");
 
     CausalEvent ev;
     ev.tick = now;
@@ -2606,14 +3458,19 @@ void World::metabolize(std::int64_t dt) {
     for (const auto& ep : entities) {
         Entity& e = *ep;
         const std::uint64_t pending = now - e.last_metabolized;
+        // per-entity phase stagger (id-hash) keeps catch-up bursts from
+        // synchronizing across the whole dormant population during warp.
+        const std::uint64_t cstride =
+            static_cast<std::uint64_t>(dormant_stride) +
+            (lod_stride_ > 1
+                 ? e.id % static_cast<std::uint64_t>(lod_stride_) : 0);
         if (!e.alive) {
             // Phase 11: corpses are environmental reservoirs — they keep
             // decaying, emitting odor and shedding strain_ref long after
             // the organism's needs stopped mattering. Same LOD contract:
             // dormant catch-up is one batched, accumulator-exact update.
             if (pending > 0) {
-                if (lod && pending < static_cast<std::uint64_t>(kDormantStride) &&
-                    !is_active(e))
+                if (lod && pending < cstride && !is_active(e))
                     continue;
                 const std::size_t chg0 = ev.changes.size();
                 environmental_drift(e, pending, ev);
@@ -2627,8 +3484,7 @@ void World::metabolize(std::int64_t dt) {
         }
         // LOD: dormant entities wait until enough ticks accrued — cheapest
         // possible reject before ANY property lookup.
-        if (lod && pending < static_cast<std::uint64_t>(kDormantStride) &&
-            !is_active(e))
+        if (lod && pending < cstride && !is_active(e))
             continue;
         // reap first: integrity at 0 destroys the organism — same rule the
         // interact commit applies, extended to metabolism-driven death.
@@ -2658,10 +3514,17 @@ void World::metabolize(std::int64_t dt) {
             for (PropId p : watch)
                 if (p != kNoProp && e.props.get(p)) { maybe = true; break; }
             if (!maybe)
-                for (const char* en : kEnvPropNames) {
-                    const PropertyDef* ed = props.find_name(en);
-                    if (ed && e.props.get(ed->id)) { maybe = true; break; }
-                }
+                for (const PropId edp : env_pids)
+                    if (edp != kNoProp && e.props.get(edp)) { maybe = true; break; }
+            if (!maybe && (econ_poss != kNoProp &&
+                           e.props.get(econ_poss)) ||
+                          (econ_theft != kNoProp &&
+                           e.props.get(econ_theft)) ||
+                          e.kind_name == SIMLAB_KIND("debt_obligation"))
+                maybe = true;
+            if (!maybe && (e.kind_name == SIMLAB_KIND("enclosure") ||
+                           e.kind_name == SIMLAB_KIND("portal")))
+                maybe = true;
             if (!maybe && e.material != kNoMaterial &&
                 e.material - 1 < mat_need_flags_.size() &&
                 mat_need_flags_[e.material - 1])
@@ -2681,24 +3544,35 @@ void World::metabolize(std::int64_t dt) {
             // batched catch-up stays bit-identical to advance(1) x N.
             for (std::uint64_t k = 0; k < pending && e.alive; ++k) {
                 const std::uint64_t sub_now = now - pending + k + 1;
-                if (drift_needs(e, 1, np, ev)) drifted = true;
+                if (drift_needs(e, 1, np, ev, sub_now)) drifted = true;
                 anatomy_drift(e, 1, sub_now, ev, shed_pools, &drift_spawns);
                 epidemiology_drift(e, 1, sub_now, ev, drift_spawns);
+                morale_drift(e, 1, ev);
                 flora_drift(e, 1, sub_now, ev, drift_spawns);
                 if (is_vec) vector_drift(e, 1, sub_now, ev, drift_spawns);
-                language_drift(e, 1, sub_now, ev);
+                if (!speculative) {
+                    language_drift(e, 1, sub_now, ev);
+                    econ_drift(e, 1, sub_now, ev);
+                    arch_drift(e, 1, sub_now, ev, drift_spawns);
+                }
             }
         } else {
-            drifted = drift_needs(e, pending, np, ev);
+            drifted = drift_needs(e, pending, np, ev, now);
             // Phase 10: circulation for blood_volume carriers.
             anatomy_drift(e, pending, now, ev, shed_pools, &drift_spawns);
             epidemiology_drift(e, static_cast<std::int64_t>(pending), now, ev,
                                drift_spawns);
+            morale_drift(e, pending, ev);
             flora_drift(e, static_cast<std::int64_t>(pending), now, ev,
                         drift_spawns);
             vector_drift(e, static_cast<std::int64_t>(pending), now, ev,
                          drift_spawns);
-            language_drift(e, static_cast<std::int64_t>(pending), now, ev);
+            if (!speculative) {
+                language_drift(e, static_cast<std::int64_t>(pending), now, ev);
+                econ_drift(e, static_cast<std::int64_t>(pending), now, ev);
+                arch_drift(e, static_cast<std::int64_t>(pending), now, ev,
+                           drift_spawns);
+            }
         }
         // Phase 11: standing water fouls into a stagnation reservoir on the
         // same batched, accumulator-exact contract as every other drift.
@@ -2706,8 +3580,7 @@ void World::metabolize(std::int64_t dt) {
         // Lazy symbiont: hosts carrying a symbiont_signature template get
         // their commensal strain seeded post-loop with real entity ids.
         {
-            const PropertyDef* sd = props.find_name("symbiont_signature");
-            if (sd && prop_int(e, sd->id, 0) > 0)
+            if (symbiont_p != kNoProp && prop_int(e, symbiont_p, 0) > 0)
                 symbiont_hosts.push_back(e.id);
         }
         if (drifted || ev.changes.size() != chg0) {
@@ -2723,8 +3596,7 @@ void World::metabolize(std::int64_t dt) {
     // shed waste lands as material entities — World Truth grows causally
     // inside the same metabolize event (blood pools, feces, urine).
     if (!shed_pools.empty()) {
-        const PropId qty = props.find_name("quantity")
-            ? props.find_name("quantity")->id : kNoProp;
+        const PropId qty = SIMLAB_PID(props, "quantity");
         for (const ShedPool& sp : shed_pools) {
             PropertyBag pb;
             if (qty != kNoProp) pb.set(qty, Value::integer(sp.amount));
@@ -2760,10 +3632,8 @@ void World::environmental_drift(Entity& e, std::uint64_t pending_u,
     // window — stagnation is affine in elapsed ticks, so one mark plus
     // the material rate reconstructs the whole trajectory exactly.
     if (record_hist && e.alive) {
-        auto hpid = [&](const char* n) {
-            const PropertyDef* d = props.find_name(n);
-            return d ? d->id : kNoProp;
-        };
+        static thread_local SeqPidCache hpid_c_;
+    SeqPid hpid(hpid_c_, props);
         const PropId stl = hpid("stagnation_level"),
                      sta = hpid("stagnation_accum"),
                      sra = hpid("stagnation_rate"),
@@ -2803,10 +3673,8 @@ void World::environmental_drift(Entity& e, std::uint64_t pending_u,
     // the whole window while dt=1 ticks emit only after crossing — the
     // spread/odor accumulators would diverge. Replay tick-wise instead.
     if (pending > 1) {
-        auto xpid = [&](const char* n) {
-            const PropertyDef* d = props.find_name(n);
-            return d ? d->id : kNoProp;
-        };
+        static thread_local SeqPidCache xpid_c_;
+    SeqPid xpid(xpid_c_, props);
         bool cross = false;
         if (!e.alive) {
             const PropId cdl = xpid("corpse_decay_level"),
@@ -2852,10 +3720,8 @@ void World::environmental_drift(Entity& e, std::uint64_t pending_u,
             return;
         }
     }
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId cdl_p = pid("corpse_decay_level"),
                  cda_p = pid("corpse_decay_accum"),
                  buried_p = pid("buried"),
@@ -3009,8 +3875,16 @@ void World::environmental_drift(Entity& e, std::uint64_t pending_u,
         // Phase 11.2: a soil patch is a living-world entity whose spore
         // bank decays when no host replenishes it — fallowing self-cleans.
         if (ssl_p != kNoProp && prop_of(e, ssl_p)) {
-            const std::int64_t srate = sdr_p != kNoProp
+            std::int64_t srate = sdr_p != kNoProp
                 ? prop_int(e, sdr_p, 0) : 0;
+            // spec 2.1: soot preserves and selects for spores — polluted
+            // soil decays its blight reservoir at half rate (permille),
+            // so fire-scarred ground stays infectious longer.
+            if (srate > 0 && !terrain.empty() && terrain.contains(e.pos)) {
+                const std::int64_t poll = terrain.pollution_at(e.pos);
+                if (poll > 0)
+                    srate = srate * (1000 - poll / 2) / 1000;
+            }
             if (srate > 0 && sda_p != kNoProp) {
                 const std::int64_t a0 = prop_int(e, sda_p, 0);
                 const std::int64_t acc = a0 + pending * srate;
@@ -3132,10 +4006,8 @@ void World::environmental_drift(Entity& e, std::uint64_t pending_u,
 void World::vector_drift(Entity& e, std::int64_t pending, std::uint64_t now,
                          CausalEvent& ev, std::vector<SpawnSpec>& out) {
     if (pending <= 0 || !e.alive) return;
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId idv_p = pid("is_disease_vector"),
                  dm_p = pid("vector_dormant"),
                  tmin_p = pid("vector_optimal_temp_min"),
@@ -3500,10 +4372,8 @@ void World::flora_drift(Entity& e, std::int64_t pending, std::uint64_t now,
                         CausalEvent& ev, std::vector<SpawnSpec>& out) {
     (void)now;
     if (pending <= 0 || !e.alive) return;
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId susc_p = pid("blight_susceptibility"),
                  ps_p = pid("pathogen_strain"),
                  pl_p = pid("pathogen_load"),
@@ -3696,10 +4566,8 @@ void World::flora_drift(Entity& e, std::int64_t pending, std::uint64_t now,
 // created here — real ids, inside the metabolize causal event.
 void World::seed_symbionts(CausalEvent& ev,
                            const std::vector<EntityId>& hosts) {
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId sig_p = pid("symbiont_signature"),
                  ps_p = pid("pathogen_strain"),
                  pl_p = pid("pathogen_load"),
@@ -3776,10 +4644,8 @@ void World::zoonotic_spillover(const InteractionContext& ctx,
     if (ctx.parameters.action != "consume") return;
     Entity* actor = find(ctx.actor);
     if (!actor || !actor->alive) return;
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId rt_p = pid("reservoir_tolerance"),
                  cooked_p = pid("cooked_state"),
                  bias_p = pid("zoonotic_jump_bias"),
@@ -3898,7 +4764,7 @@ void World::dissipate_heat(std::int64_t dt) {
     const PropertyDef* tp = props.find_name("temperature");
     if (!tp) return;
     const PropId temp = tp->id;
-    const PropId cond = props.find_name("conductivity") ? props.find_name("conductivity")->id : kNoProp;
+    const PropId cond = SIMLAB_PID(props, "conductivity");
     constexpr std::int64_t kAmbient = 200;               // 20°C when no terrain field
     CausalEvent ev;
     ev.tick = clock_.tick();
@@ -3940,10 +4806,8 @@ void World::dissipate_heat(std::int64_t dt) {
 
 void World::ecology_tick(std::int64_t n) {
     if (n <= 0) return;
-    auto pid = [&](const char* nm) -> PropId {
-        const PropertyDef* d = props.find_name(nm);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
     const PropId p_drops = pid("death_drops");
     const PropId p_drops_done = pid("death_drops_done");
     const PropId p_sprout_target = pid("sprout_target");
@@ -3954,7 +4818,36 @@ void World::ecology_tick(std::int64_t n) {
     const bool do_drops = p_drops != kNoProp && p_drops_done != kNoProp;
     const bool do_sprout = p_sprout_target != kNoProp && p_sprout_since != kNoProp &&
                           p_sprout_rate != kNoProp;
-    if (!do_drops && !do_sprout && influx.defs().empty()) return;
+    // Trophic range drift must also keep this pass alive: a world with no
+    // seed bank and no influx zones still owes its migrants their fires.
+    // The entity scan only runs in that rare all-empty case.
+    bool range_maybe = false;
+    bool husb_maybe = false;
+    if (!do_drops && !do_sprout && influx.defs().empty()) {
+        const PropId p_mig0 = pid("migration_drive");
+        const PropId p_terr0 = pid("territorial_radius");
+        const PropId p_hy0 = pid("milk_yield");
+        const PropId p_wy0 = pid("wool_yield");
+        const PropId p_sa0 = pid("scent_alert_radius");
+        if (p_mig0 != kNoProp || p_terr0 != kNoProp || p_hy0 != kNoProp ||
+            p_wy0 != kNoProp || p_sa0 != kNoProp) {
+            for (const auto& ep : entities) {
+                const Entity& e = *ep;
+                if (!e.alive) continue;
+                if (!terrain.empty() &&
+                    ((p_mig0 != kNoProp && prop_int(e, p_mig0, 0) > 0) ||
+                     (p_terr0 != kNoProp && prop_int(e, p_terr0, 0) > 0)))
+                    range_maybe = true;
+                if ((p_hy0 != kNoProp && prop_int(e, p_hy0, 0) > 0) ||
+                    (p_wy0 != kNoProp && prop_int(e, p_wy0, 0) > 0) ||
+                    (p_sa0 != kNoProp && prop_int(e, p_sa0, 0) > 0))
+                    husb_maybe = true;
+                if (range_maybe && husb_maybe) break;
+            }
+        }
+    }
+    if (!do_drops && !do_sprout && influx.defs().empty() && !range_maybe &&
+        !husb_maybe) return;
 
     const std::uint64_t now = clock_.tick();
     const std::uint64_t from = now - static_cast<std::uint64_t>(n) + 1;
@@ -4078,6 +4971,417 @@ void World::ecology_tick(std::int64_t n) {
         }
     }
 
+    // ---- trophic ranges: seasonal migration & territorial drift -------------
+    // Species carrying migration_drive / territorial_radius (pure data
+    // props — no species names in code) sense the seasonal habitat
+    // gradient: their own declared condition bands evaluated against
+    // terrain fields plus the seasonal temperature offset. A fire moves
+    // the animal one step toward the best nearby cell, home when beyond
+    // its territory, or toward its herd when cohesion pulls. Fires run
+    // on a stateless per-entity hash schedule over [from,now] — identical
+    // to the influx contract, so dormant-LOD batching stays exact.
+    {
+        const PropId p_mig = pid("migration_drive");
+        const PropId p_terr = pid("territorial_radius");
+        const PropId p_cohes = pid("herd_cohesion");
+        const PropId p_ax = pid("anchor_x");
+        const PropId p_ay = pid("anchor_y");
+        const PropId p_phase = pid("activity_phase");
+        const bool do_range = (p_mig != kNoProp || p_terr != kNoProp) &&
+                              !terrain.empty();
+        if (do_range) {
+            struct Drifter { Entity* e; const SpeciesDef* sp; std::int64_t drive; };
+            std::vector<Drifter> drifters;
+            std::map<std::string, const SpeciesDef*> spcache;
+            for (auto& ep : entities) {
+                Entity& e = *ep;
+                if (!e.alive) continue;
+                const std::int64_t mig =
+                    p_mig != kNoProp ? prop_int(e, p_mig, 0) : 0;
+                const std::int64_t terr =
+                    p_terr != kNoProp ? prop_int(e, p_terr, 0) : 0;
+                const std::string kn = e.kind_name.str();
+                auto ci = spcache.find(kn);
+                if (ci == spcache.end())
+                    ci = spcache.emplace(kn, species.find_name(kn)).first;
+                if (!ci->second) continue;
+                if (mig <= 0 && terr <= 0) {
+                    // Phase 18: a tameable animal with no wild range still
+                    // follows its bonded partner — the bond check is gated
+                    // by tameability so plain wildlife never pays for it.
+                    const PropId p_tame0 = pid("tameability");
+                    if (p_tame0 == kNoProp ||
+                        prop_int(e, p_tame0, 0) <= 0) continue;
+                    bool has_bond = false;
+                    for (const Relation& rel : relations_of(e.id, "bonded")) {
+                        const EntityId o = rel.a == e.id ? rel.b : rel.a;
+                        const Entity* oe = find(o);
+                        if (oe && oe->alive) { has_bond = true; break; }
+                    }
+                    if (!has_bond) continue;
+                    drifters.push_back({&e, ci->second, 40});
+                    continue;
+                }
+                // territorial animals drift home slowly even with no
+                // migration drive; migrants use their declared rate.
+                drifters.push_back({&e, ci->second,
+                    std::max<std::int64_t>(mig, terr > 0 ? 25 : 0)});
+            }
+            // per-condition fit: 1000 inside the band, decaying with the
+            // overshoot (units differ per field — the multiplier is data
+            // tuning, the band itself comes from the species file).
+            auto field_fit = [](const std::string& f, std::int64_t v,
+                                std::int64_t lo, std::int64_t hi) -> std::int64_t {
+                if (v >= lo && v <= hi) return 1000;
+                const std::int64_t over = v < lo ? lo - v : v - hi;
+                std::int64_t k = 10;
+                if (f == "temperature") k = 4;
+                else if (f == "moisture" || f == "vegetation") k = 5;
+                else if (f == "elevation" || f == "water_table") k = 2;
+                else if (f == "near_water") return 0;
+                return std::max<std::int64_t>(0, 1000 - over * k);
+            };
+            auto suitability = [&](const Drifter& d, Vec2 p,
+                                   std::int64_t sdt) -> std::int64_t {
+                if (!terrain.contains(p) || terrain.is_water(p)) return -1;
+                std::int64_t sum = 0;
+                int n = 0;
+                for (const FormationCondition& c : d.sp->conditions) {
+                    std::int64_t v = 0;
+                    if (c.field == "temperature")
+                        v = terrain.temp_at(p) + sdt;
+                    else if (c.field == "moisture") v = terrain.moist_at(p);
+                    else if (c.field == "vegetation") v = terrain.veg_at(p);
+                    else if (c.field == "slope") v = terrain.slope_at(p);
+                    else if (c.field == "elevation") v = terrain.elev_at(p);
+                    else if (c.field == "water_table")
+                        v = terrain.water_table_at(p);
+                    else if (c.field == "near_water") {
+                        v = 0;
+                        for (int dy = -1; dy <= 1 && !v; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                if (!dx && !dy) continue;
+                                const Vec2 q{p.x + dx, p.y + dy};
+                                if (terrain.contains(q) && terrain.is_water(q)) {
+                                    v = 1; break;
+                                }
+                            }
+                    } else continue;    // fault/lithology/placer: not cues
+                    sum += field_fit(c.field, v, c.lo, c.hi);
+                    ++n;
+                }
+                return n ? sum / n : 500;   // no evaluable band: neutral
+            };
+            // two rings: a fine step for local polish and a coarse step
+            // that can actually cross a habitat gradient in one bound
+            // (terrain fields are per-cell, so skipping cells is safe —
+            // suitability is evaluated at the destination, not the path).
+            static const std::int32_t kDir[16][2] = {
+                {24,0},{-24,0},{0,24},{0,-24},
+                {17,17},{17,-17},{-17,17},{-17,-17},
+                {96,0},{-96,0},{0,96},{0,-96},
+                {68,68},{68,-68},{-68,68},{-68,-68}};
+            for (std::uint64_t t = from; t <= now && !drifters.empty(); ++t) {
+                const std::int64_t sdt = eco_season_temp(eco_season(t));
+                const std::int64_t hour = static_cast<std::int64_t>(t % 24);
+                for (Drifter& d : drifters) {
+                    Entity& e = *d.e;
+                    if (!e.alive) continue;
+                    const std::int64_t phase =
+                        p_phase != kNoProp ? prop_int(e, p_phase, 0) : 0;
+                    if (!eco_phase_active(phase, hour)) continue;
+                    const std::uint64_t h = Rng::stream_seed(seed,
+                        "range_drift",
+                        static_cast<std::uint64_t>(e.id) * 0x9E3779B97F4A7C15ull
+                            + t);
+                    if (h % 1000 >= static_cast<std::uint64_t>(d.drive)) continue;
+                    const std::int64_t terr =
+                        p_terr != kNoProp ? prop_int(e, p_terr, 0) : 0;
+                    // home anchor: first drift pins territorial_radius
+                    // around wherever the animal currently stands.
+                    if (terr > 0 && p_ax != kNoProp && p_ay != kNoProp &&
+                        (!prop_of(e, p_ax) || !prop_of(e, p_ay))) {
+                        for (int k = 0; k < 2; ++k) {
+                            const PropId ap = k ? p_ay : p_ax;
+                            if (prop_of(e, ap)) continue;
+                            const std::int64_t av =
+                                k ? static_cast<std::int64_t>(e.pos.y)
+                                  : static_cast<std::int64_t>(e.pos.x);
+                            StateChange ch;
+                            ch.entity = e.id; ch.prop = ap;
+                            ch.had_before = false;
+                            ch.before = Value::integer(0);
+                            ch.after = Value::integer(av);
+                            e.props.set(ap, ch.after);
+                            ev.changes.push_back(ch);
+                        }
+                    }
+                    Vec2 np = e.pos;
+                    bool moved = false;
+                    // bonded partner pull (Phase 18): a tamed animal follows
+                    // its bonded partner instead of ranging — husbandry
+                    // overrides wild territorial drift until the bond ends.
+                    EntityId bond_partner = kNoEntity;
+                    for (const Relation& rel : relations_of(e.id, "bonded")) {
+                        const EntityId o = rel.a == e.id ? rel.b : rel.a;
+                        const Entity* oe = find(o);
+                        if (oe && oe->alive) { bond_partner = o; break; }
+                    }
+                    const std::int64_t ax = p_ax != kNoProp
+                        ? prop_int(e, p_ax, e.pos.x) : e.pos.x;
+                    const std::int64_t ay = p_ay != kNoProp
+                        ? prop_int(e, p_ay, e.pos.y) : e.pos.y;
+                    const std::int64_t adx = ax - e.pos.x;
+                    const std::int64_t ady = ay - e.pos.y;
+                    if (bond_partner != kNoEntity) {
+                        const Entity* be = find(bond_partner);
+                        const std::int64_t bdx = be->pos.x - e.pos.x;
+                        const std::int64_t bdy = be->pos.y - e.pos.y;
+                        if (bdx * bdx + bdy * bdy > 24 * 24) {
+                            Vec2 c{static_cast<std::int32_t>(
+                                       e.pos.x + std::clamp<std::int64_t>(bdx, -24, 24)),
+                                   static_cast<std::int32_t>(
+                                       e.pos.y + std::clamp<std::int64_t>(bdy, -24, 24))};
+                            if (terrain.contains(c) && !terrain.is_water(c)) {
+                                np = c; moved = true;
+                            }
+                        }
+                    } else if (terr > 0 && adx * adx + ady * ady > terr * terr) {
+                        // outside home range: walk back toward the anchor
+                        const std::int64_t step = 24;
+                        Vec2 c{static_cast<std::int32_t>(
+                                   e.pos.x + std::clamp<std::int64_t>(adx, -step, step)),
+                               static_cast<std::int32_t>(
+                                   e.pos.y + std::clamp<std::int64_t>(ady, -step, step))};
+                        if (terrain.contains(c) && !terrain.is_water(c)) {
+                            np = c; moved = true;
+                        }
+                    } else {
+                        const std::int64_t cur_s = suitability(d, e.pos, sdt);
+                        Vec2 best = e.pos;
+                        std::int64_t best_s = cur_s;
+                        auto consider = [&](Vec2 c) {
+                            const std::int64_t s = suitability(d, c, sdt);
+                            if (s >= 0 && s > best_s) { best_s = s; best = c; }
+                        };
+                        for (const auto& dd : kDir)
+                            consider({e.pos.x + dd[0], e.pos.y + dd[1]});
+                        // herd cohesion: pull toward the same-kind centroid
+                        const std::int64_t cohes =
+                            p_cohes != kNoProp ? prop_int(e, p_cohes, 0) : 0;
+                        if (cohes > 0) {
+                            std::int64_t sx = 0, sy = 0, cnt = 0;
+                            for (EntityId oid : spatial.within(e.pos, 320)) {
+                                if (oid == e.id) continue;
+                                const Entity* o = find(oid);
+                                if (!o || !o->alive ||
+                                    o->kind_name != e.kind_name) continue;
+                                sx += o->pos.x; sy += o->pos.y; ++cnt;
+                            }
+                            if (cnt > 0) {
+                                const std::int64_t cx = sx / cnt;
+                                const std::int64_t cy = sy / cnt;
+                                Vec2 c{static_cast<std::int32_t>(
+                                           e.pos.x + std::clamp<std::int64_t>(
+                                               (cx - e.pos.x) * cohes / 1000,
+                                               -24, 24)),
+                                       static_cast<std::int32_t>(
+                                           e.pos.y + std::clamp<std::int64_t>(
+                                               (cy - e.pos.y) * cohes / 1000,
+                                               -24, 24))};
+                                consider(c);
+                            }
+                        }
+                        // hysteresis: drift only on a clearly better cell
+                        if (best_s > cur_s + 30 && best != e.pos) {
+                            np = best; moved = true;
+                        }
+                    }
+                    if (moved && np != e.pos) {
+                        const Vec2 from_p = e.pos;
+                        e.pos = np;
+                        spatial.move(e.id, np);
+                        // footfall compaction, same rule as locomotion
+                        if (!terrain.traffic_wear.empty() && terrain.cell > 0) {
+                            const std::int64_t dx =
+                                static_cast<std::int64_t>(np.x) - from_p.x;
+                            const std::int64_t dy =
+                                static_cast<std::int64_t>(np.y) - from_p.y;
+                            const std::int64_t d2 = dx * dx + dy * dy;
+                            if (d2 > 0) {
+                                std::int64_t dist = 1;
+                                while (dist * dist < d2) ++dist;
+                                const std::int64_t step = terrain.cell / 2;
+                                std::int64_t samples = dist / step;
+                                if (samples < 1) samples = 1;
+                                for (std::int64_t i = 0; i <= samples; ++i) {
+                                    const Vec2 cp{
+                                        from_p.x + static_cast<std::int32_t>(
+                                            dx * i / samples),
+                                        from_p.y + static_cast<std::int32_t>(
+                                            dy * i / samples)};
+                                    if (!terrain.contains(cp)) continue;
+                                    terrain.add_wear(cp, terrain.cell);
+                                    wear_cells_.insert(
+                                        (static_cast<std::uint64_t>(
+                                             static_cast<std::uint32_t>(
+                                                 TerrainGrid::cell_of(
+                                                     cp.x, terrain.cell)))
+                                         << 32) |
+                                        static_cast<std::uint32_t>(
+                                            TerrainGrid::cell_of(
+                                                cp.y, terrain.cell)));
+                                }
+                            }
+                        }
+                        ev.participants.push_back(e.id);
+                        ev.evidence += "range " + std::to_string(e.id) + " ->(" +
+                            std::to_string(np.x) + "," + std::to_string(np.y) +
+                            "); ";
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- husbandry: bonded yields & watchdog alerts (Phase 18) ---------------
+    // A bonded animal (a `bonded` relation edge to a living partner) with
+    // milk_yield/wool_yield produces those materials on a stateless credit
+    // schedule — yield units per 1000 ticks accumulate in *_credit and each
+    // whole unit spawns one item entity, so batched catch-up is exact. A
+    // bonded watchdog (scent_alert_radius > 0) smells a higher-tier
+    // predator inside its radius and warns its partner's mind with a
+    // `peril:predator_scent` belief — fog-of-war early warning, learned
+    // from the animal's nose, not from a script.
+    {
+        const PropId p_milk_y = pid("milk_yield");
+        const PropId p_wool_y = pid("wool_yield");
+        const PropId p_milk_c = pid("milk_credit");
+        const PropId p_wool_c = pid("wool_credit");
+        const PropId p_alert = pid("scent_alert_radius");
+        const PropId p_alert_cd = pid("alert_cooldown");
+        const PropId p_tier = pid("trophic_tier");
+        const PropId p_hun = pid("hunger");
+        const PropId p_qty = pid("quantity");
+        const bool do_husb = (p_milk_y != kNoProp || p_wool_y != kNoProp ||
+                              p_alert != kNoProp);
+        if (do_husb) {
+            for (auto& ep : entities) {
+                Entity& e = *ep;
+                if (!e.alive) continue;
+                EntityId partner = kNoEntity;
+                for (const Relation& rel : relations_of(e.id, "bonded")) {
+                    const EntityId o = rel.a == e.id ? rel.b : rel.a;
+                    const Entity* oe = find(o);
+                    if (oe && oe->alive) { partner = o; break; }
+                }
+                if (partner == kNoEntity) continue;
+                // periodic yields — hungry bonded stock gives less
+                const std::int64_t hunger_pen =
+                    p_hun != kNoProp && prop_int(e, p_hun, 0) > 600 ? 500 : 1000;
+                auto yield = [&](PropId yp, PropId cp, const char* matname) {
+                    if (yp == kNoProp || cp == kNoProp) return;
+                    const std::int64_t y = prop_int(e, yp, 0);
+                    if (y <= 0) return;
+                    const std::int64_t c0 = prop_int(e, cp, 0);
+                    std::int64_t c1 = c0 +
+                        y * static_cast<std::int64_t>(n) * hunger_pen / 1000;
+                    while (c1 >= 1000) {
+                        c1 -= 1000;
+                        SpawnSpec s;
+                        s.kind = matname;
+                        const MaterialDef* md = materials.find_name(matname);
+                        s.material = md ? md->id : kNoMaterial;
+                        const std::uint64_t h = Rng::hash(
+                            static_cast<std::uint64_t>(e.id) * 0xD1B54A32D192ED03ull
+                                + c1);
+                        s.pos = {e.pos.x + static_cast<std::int32_t>(h % 21) - 10,
+                                 e.pos.y + static_cast<std::int32_t>((h >> 21) % 21) - 10};
+                        if (p_qty != kNoProp)
+                            s.props.set(p_qty, Value::integer(1));
+                        spawns.push_back(std::move(s));
+                        ev.evidence += std::string(matname) + " x1 from " +
+                                       std::to_string(e.id) + "; ";
+                    }
+                    if (c1 != c0) {
+                        StateChange ch;
+                        ch.entity = e.id; ch.prop = cp;
+                        ch.had_before = prop_of(e, cp) != nullptr;
+                        ch.before = Value::integer(c0);
+                        ch.after = Value::integer(c1);
+                        e.props.set(cp, ch.after);
+                        ev.changes.push_back(ch);
+                    }
+                };
+                yield(p_milk_y, p_milk_c, "milk");
+                yield(p_wool_y, p_wool_c, "wool");
+                // watchdog scent alert
+                if (p_alert != kNoProp) {
+                    const std::int64_t ar = prop_int(e, p_alert, 0);
+                    if (ar <= 0) continue;
+                    std::int64_t cd = p_alert_cd != kNoProp
+                        ? prop_int(e, p_alert_cd, 0) : 0;
+                    if (cd > 0) {
+                        const std::int64_t cd1 =
+                            std::max<std::int64_t>(0, cd - static_cast<std::int64_t>(n));
+                        if (p_alert_cd != kNoProp && cd1 != cd) {
+                            StateChange ch;
+                            ch.entity = e.id; ch.prop = p_alert_cd;
+                            ch.had_before = prop_of(e, p_alert_cd) != nullptr;
+                            ch.before = Value::integer(cd);
+                            ch.after = Value::integer(cd1);
+                            e.props.set(p_alert_cd, ch.after);
+                            ev.changes.push_back(ch);
+                        }
+                        cd = cd1;
+                    }
+                    if (cd > 0) continue;
+                    const std::int64_t own_tier = p_tier != kNoProp
+                        ? prop_int(e, p_tier, 0) : 0;
+                    std::vector<EntityId> near = spatial.within(e.pos, ar);
+                    std::sort(near.begin(), near.end());
+                    EntityId threat = kNoEntity;
+                    for (EntityId oid : near) {
+                        if (oid == e.id || oid == partner) continue;
+                        const Entity* o = find(oid);
+                        if (!o || !o->alive) continue;
+                        const std::int64_t ot = p_tier != kNoProp
+                            ? prop_int(*o, p_tier, 0) : 0;
+                        if (ot > own_tier && ot >= 2) { threat = oid; break; }
+                    }
+                    if (threat != kNoEntity) {
+                        auto mit = minds_.find(partner);
+                        if (mit != minds_.end()) {
+                            AgentMind& pm = mit->second;
+                            Belief& b = pm.belief("peril:predator_scent");
+                            b.confidence = std::min<std::int64_t>(1000, b.confidence + 300);
+                            b.evidence_for += 300;
+                            b.last_tick = now;
+                            if (b.status == BeliefStatus::Unknown ||
+                                b.status == BeliefStatus::Hypothesized)
+                                b.status = BeliefStatus::Observed;
+                        }
+                        if (p_alert_cd != kNoProp) {
+                            StateChange ch;
+                            ch.entity = e.id; ch.prop = p_alert_cd;
+                            ch.had_before = prop_of(e, p_alert_cd) != nullptr;
+                            ch.before = Value::integer(0);
+                            ch.after = Value::integer(500);
+                            e.props.set(p_alert_cd, ch.after);
+                            ev.changes.push_back(ch);
+                        }
+                        ev.participants.push_back(e.id);
+                        ev.participants.push_back(partner);
+                        ev.participants.push_back(threat);
+                        ev.evidence += "watchdog " + std::to_string(e.id) +
+                            " scent-alerts " + std::to_string(partner) +
+                            " to " + std::to_string(threat) + "; ";
+                    }
+                }
+            }
+        }
+    }
+
     // ---- edge influx ------------------------------------------------------------
     // Stateless schedule: zone fires on ticks where stream_seed(seed, zone,
     // tick) % interval == 0 — irregular but deterministic spacing, no mutable
@@ -4131,7 +5435,9 @@ void World::ecology_tick(std::int64_t n) {
         }
     }
 
-    if (spawns.empty() && ev.changes.empty()) return;
+    // range drift moves entities without prop changes — participants alone
+    // must also keep the event alive or those steps go unledgered.
+    if (spawns.empty() && ev.changes.empty() && ev.participants.empty()) return;
     std::vector<EntityId> spawn_ids(spawns.size(), kNoEntity);
     for (std::size_t i = 0; i < spawns.size(); ++i) {
         const SpawnSpec& s = spawns[i];
@@ -4302,8 +5608,7 @@ InteractionResult World::interact(const InteractionContext& ctx) {
     // verb. Non-circulatory entities have no consciousness prop -> pass.
     if (ctx.actor != kNoEntity) {
         if (const Entity* ae = find(ctx.actor)) {
-            const PropId cs_p = props.find_name("consciousness")
-                ? props.find_name("consciousness")->id : kNoProp;
+            const PropId cs_p = SIMLAB_PID(props, "consciousness");
             if (cs_p != kNoProp) {
                 const Value* cv = prop_of(*ae, cs_p);
                 if (cv && cv->type == ValType::Integer && cv->i < 300) {
@@ -4319,6 +5624,9 @@ InteractionResult World::interact(const InteractionContext& ctx) {
     const INaturalLawModel* used = nullptr;
     LawId refused_by = 0;
     std::vector<Condition> refused_conditions;
+    // CL-1 shadow brain: encode + predict BEFORE any law commits — the
+    // sensor sees pre-action World Truth through the mind's own memory.
+    if (ctx.actor != kNoEntity) brain_pre(*this, ctx.actor, ctx);
     for (const auto& m : laws) {
         if (!m->supports(*this, ctx)) continue;
         PredictionResult p = m->predict(*this, ctx);
@@ -4346,6 +5654,8 @@ InteractionResult World::interact(const InteractionContext& ctx) {
             fe.failed = true; fe.failure = res.failure; fe.evidence = res.failure;
             fe.conditions = std::move(refused_conditions);
             res.failed_event = ledger.append(std::move(fe));
+            if (const CausalEvent* fev = ledger.find(res.failed_event))
+                brain_post(*this, ctx.actor, *fev);
         }
         return res;
     }
@@ -4407,8 +5717,7 @@ InteractionResult World::interact(const InteractionContext& ctx) {
     // `wielding` edges to/from the dead are dropped. Without this, parts
     // would be orphaned inside a structure that no longer exists.
     if (!died.empty()) {
-        const PropId cont = props.find_name("contained")
-            ? props.find_name("contained")->id : kNoProp;
+        const PropId cont = SIMLAB_PID(props, "contained");
         std::vector<Relation> cut;
         for (const Relation& rel : relations.edges())
             for (EntityId d : died)
@@ -4455,21 +5764,74 @@ InteractionResult World::interact(const InteractionContext& ctx) {
     for (const MoveSpec& mv : pred.moves) {
         Entity* me = find(mv.entity);
         if (!me || !me->alive) continue;
+        const Vec2 from = me->pos;
         me->pos = mv.to;
         spatial.move(mv.entity, mv.to);
+        note_entity_cells(*me, from, mv.to);
+        // Phase 12.4: footfall compacts the ground — every cell the step
+        // crosses gains traffic_wear (trails emerge from use, fade linearly).
+        if (!terrain.traffic_wear.empty() && terrain.cell > 0) {
+            const std::int64_t dx =
+                static_cast<std::int64_t>(mv.to.x) - from.x;
+            const std::int64_t dy =
+                static_cast<std::int64_t>(mv.to.y) - from.y;
+            const std::int64_t d2 = dx * dx + dy * dy;
+            if (d2 > 0) {
+                std::int64_t dist = 1;
+                while (dist * dist < d2) ++dist;   // ceil sqrt
+                const std::int64_t step = terrain.cell / 2;
+                std::int64_t samples = dist / step;
+                if (samples < 1) samples = 1;
+                for (std::int64_t i = 0; i <= samples; ++i) {
+                    const Vec2 p{
+                        from.x + static_cast<std::int32_t>(
+                            dx * i / samples),
+                        from.y + static_cast<std::int32_t>(
+                            dy * i / samples)};
+                    if (!terrain.contains(p)) continue;
+                    terrain.add_wear(p, terrain.cell);
+                    wear_cells_.insert(
+                        (static_cast<std::uint64_t>(
+                             static_cast<std::uint32_t>(
+                                 TerrainGrid::cell_of(p.x,
+                                                      terrain.cell)))
+                         << 32) |
+                        static_cast<std::uint32_t>(
+                            TerrainGrid::cell_of(p.y, terrain.cell)));
+                }
+            }
+        }
         ev.evidence += "move " + std::to_string(mv.entity) + " ->(" +
                        std::to_string(mv.to.x) + "," + std::to_string(mv.to.y) + "); ";
     }
     // Law-proposed spawns commit after state changes (TODO §9 extraction/
     // processing produce NEW entities — World Truth grows causally).
     for (const SpawnSpec& s : pred.spawns) {
-        const EntityId nid = create_entity(s.kind, s.material, s.pos, s.props);
+        // Open-ended invention: a has_synth spawn materializes its
+        // MaterialDef here (idempotent on synth_id) so the entity gets a
+        // real registry material before create_entity resolves it.
+        const MaterialId smat =
+            s.has_synth ? materialize_synth(s.synth, ctx.actor) : s.material;
+        const EntityId nid = create_entity(s.kind, smat, s.pos, s.props);
         if (nid == kNoEntity) {
             ev.evidence += "spawn failed: " + s.kind + "; ";
             continue;
         }
         if (!s.genome.loci.empty())
             if (Entity* ne = find(nid)) ne->genome = s.genome;
+        // CL-1 Phase 2: inherited brain installs with slow weights +
+        // hyper-genes; h/replay/fast state starts empty (Baldwin).
+        if (s.brain.valid) brain_install_spawn(*this, nid, s.brain);
+        // Developmental biology: a sapient newborn expresses its species'
+        // innate reflexes — founders and influx migrants get this at
+        // genesis/wake; births need the same step or they are born
+        // mindless (metabolize only, never act, never reproduce).
+        if (const SpeciesDef* sp = species.find_name(s.kind))
+            if (!sp->innate.empty()) {
+                AgentMind& nm = mind(nid);
+                for (const std::string& v : sp->innate)
+                    nm.learn_action(v);
+            }
         // Epigenetic marks (Nhịp 3): the newborn's AgentMind is born with
         // vague trauma engrams keyed by material/kind — born_memories,
         // never entity memory. Only created when marks actually transmit.
@@ -4508,8 +5870,33 @@ InteractionResult World::interact(const InteractionContext& ctx) {
     // else the caller's tick count (default 1). Time passing also
     // metabolizes needs (ledgered as "metabolize" events).
     const std::int64_t dt = pred.ticks > 0 ? pred.ticks : ctx.parameters.ticks;
+    // spec 2.1: fires, smelts and forced reactions soot their cell —
+    // pollution is terrain truth, written inside the same causal event.
+    if (ctx.parameters.action == "heat" ||
+        ctx.parameters.action == "smelt" ||
+        ctx.parameters.action == "process" ||
+        ctx.parameters.action == "combine") {
+        Vec2 pp{};
+        bool have = false;
+        if (const Entity* ae = find(ctx.actor)) { pp = ae->pos; have = true; }
+        if (!ctx.targets.empty())
+            if (const Entity* te = find(ctx.targets.front())) {
+                pp = te->pos; have = true;
+            }
+        if (have) add_pollution(pp, 20);
+    }
+    // Excavation (dig) can uncover unsupported roof cells: mark the
+    // spec's 4-cell structural radius around every dug target so the
+    // next advance re-evaluates cave-in support.
+    if (ctx.parameters.action == "dig" &&
+        terrain.support_strength.size() == terrain.elevation.size()) {
+        for (EntityId tid : ctx.targets)
+            if (const Entity* te = find(tid))
+                mark_structural(te->pos, 4);
+    }
     ev.spawned = res.spawned;
-    advance_ticks(dt);
+    if (defer_time) deferred_dt = std::max(deferred_dt, dt);
+    else advance_ticks(dt);
     res.completed = true;
     res.law_used = used->id();
     res.event = ledger.append(std::move(ev));
@@ -4520,15 +5907,18 @@ InteractionResult World::interact(const InteractionContext& ctx) {
     // actor learns from its own action (World Truth -> agent knowledge,
     // one direction only: the mind never writes back into entities)
     if (ctx.actor != kNoEntity) learn_from_event(ctx.actor, res.event);
+    if (ctx.actor != kNoEntity && brains_)
+        if (const CausalEvent* cev = ledger.find(res.event))
+            brain_post(*this, ctx.actor, *cev);
     // witness learning (TODO §10.1): other living agents whose sight_range
     // covers the actor observe the event and learn the verb + WEAK evidence.
     // Only entities that already have a mind count — an entity becomes an
     // agent by perceiving, not by existing.
+    if (speculative) return res;   // planning copy: no witness/social bookkeeping
     if (const CausalEvent* pev = ledger.find(res.event)) {
         const Entity* ae = find(ctx.actor);
         if (ae) {
-            const PropId sight = props.find_name("sight_range")
-                ? props.find_name("sight_range")->id : kNoProp;
+            const PropId sight = SIMLAB_PID(props, "sight_range");
             for (auto& [wid, wm] : minds_) {
                 (void)wm;
                 if (wid == ctx.actor) continue;
@@ -4539,13 +5929,33 @@ InteractionResult World::interact(const InteractionContext& ctx) {
                 if (range <= 0) continue;
                 if (dist2(we->pos, ae->pos) > range * range) continue;
                 witness_from_event(*this, wid, *pev);
+                // Phase 6/8: observational learning — witnessed action +
+                // outcome biases the observer's brain (no skill mastery).
+                if (brains_) {
+                    int verb = -1;
+                    for (int vi = 0; vi < kActionVerbs; ++vi)
+                        if (pev->action == sensor_verb_table()[vi]) {
+                            verb = vi; break;
+                        }
+                    brain_observe(*this, wid, ctx.actor, verb,
+                                  pev->failed ? -300 : 150,
+                                  pev->action == "communicate",
+                                  ctx.targets.empty()
+                                      ? kNoEntity : ctx.targets.front());
+                }
             }
         }
     }
     // social consequences (Phase 8): knowledge transfer for communicate/
     // read, trust penalties for rule violations — all post-commit, minds only
-    if (const CausalEvent* sev = ledger.find(res.event))
+    if (const CausalEvent* sev = ledger.find(res.event)) {
         social_from_event(*this, ctx.actor, ctx.targets, *sev);
+        simlab::econ_from_event(*this, ctx.actor, ctx.targets, *sev);
+        simlab::political_from_event(*this, ctx.actor, ctx.targets, *sev);
+        simlab::arch_from_event(*this, ctx.actor, ctx.targets, *sev);
+        simlab::myth_from_event(*this, ctx.actor, ctx.targets, *sev);
+        simlab::war_from_event(*this, ctx.actor, ctx.targets, *sev);
+    }
     return res;
 }
 
@@ -4573,14 +5983,10 @@ bool World::claim_spawn(std::uint32_t tag, int gx, int gy) {
 void World::social_tithe(CausalEvent& ev, EntityId actor,
                          const std::vector<EntityId>& spawned) {
     if (actor == kNoEntity) return;
-    const PropId coll = props.find_name("collective")
-        ? props.find_name("collective")->id : kNoProp;
-    const PropId ration = props.find_name("ration_share")
-        ? props.find_name("ration_share")->id : kNoProp;
-    const PropId qty = props.find_name("quantity")
-        ? props.find_name("quantity")->id : kNoProp;
-    const PropId nut = props.find_name("nutrition")
-        ? props.find_name("nutrition")->id : kNoProp;
+    const PropId coll = SIMLAB_PID(props, "collective");
+    const PropId ration = SIMLAB_PID(props, "ration_share");
+    const PropId qty = SIMLAB_PID(props, "quantity");
+    const PropId nut = SIMLAB_PID(props, "nutrition");
     if (coll == kNoProp || ration == kNoProp || qty == kNoProp) return;
     // collectives the actor belongs to that levy a tithe
     std::vector<EntityId> groups;
@@ -4733,12 +6139,9 @@ void World::learn_from_event(EntityId npc, EventId ev) {
 
 std::pair<std::int64_t, std::int64_t> World::tool_bonus(EntityId actor) const {
     std::int64_t reach = 0, edge = 0;
-    const PropId thrust = props.find_name("thrust_range")
-        ? props.find_name("thrust_range")->id : kNoProp;
-    const PropId edgep = props.find_name("edge")
-        ? props.find_name("edge")->id : kNoProp;
-    const PropId cont = props.find_name("contained")
-        ? props.find_name("contained")->id : kNoProp;
+    const PropId thrust = SIMLAB_PID(props, "thrust_range");
+    const PropId edgep = SIMLAB_PID(props, "edge");
+    const PropId cont = SIMLAB_PID(props, "contained");
     for (const Relation& rel : relations_of(actor, "wielding")) {
         if (rel.a != actor) continue;                    // actor wields rel.b
         const Entity* t = find(rel.b);
@@ -4802,6 +6205,9 @@ std::uint64_t World::content_hash() const {
     };
     vec(terrain.elevation); vec(terrain.moisture); vec(terrain.temperature);
     vec(terrain.vegetation); vec(terrain.slope); vec(terrain.water_table);
+    vec(terrain.traffic_wear); vec(terrain.pollution);
+    vec(terrain.support_strength); vec(terrain.overburden_load);
+    vec(terrain.conductivity);
     for (std::uint8_t x : terrain.water) h = fnv(h, x);
     for (const auto& col : subsurface.cells)
         for (const Stratum& s : col) { h = fnv(h, s.material); h = fnv(h, static_cast<std::uint32_t>(s.top)); h = fnv(h, static_cast<std::uint32_t>(s.bottom)); }
@@ -4827,6 +6233,13 @@ std::uint64_t World::state_hash() const {
         for (const auto& [pid, v] : m.props) {
             mix(pid); mix(static_cast<std::uint64_t>(v.i)); mix(v.b ? 1 : 0); mixs(v.s); mix(v.target);
         }
+    }
+    // open-ended invention: synth recipes are world state (catalog + dedup)
+    mix(synthesized_.size());
+    for (const SynthRecord& r : synthesized_) {
+        mix(r.synth_id); mix(r.material); mixs(r.verb);
+        mix(r.parent_a); mix(r.parent_b); mix(r.temp_band);
+        mix(r.actor); mix(r.tick);
     }
     mix(deposits.defs().size());
     for (const DepositDef& d : deposits.defs()) mixs(d.name);
@@ -4857,6 +6270,11 @@ std::uint64_t World::state_hash() const {
     mix(clock_.tick());
     mix(static_cast<std::uint64_t>(static_cast<std::uint32_t>(gen_sea_level)));
     mix(world_seed); mix(static_cast<std::uint64_t>(static_cast<std::uint32_t>(generator_version)));
+    if (ruleset != 0) mix(0x52554C45ull ^ ruleset);   // legacy worlds (0) hash as before
+    // CL-1 Phase 2: live brain state (weights + h + replay) is World state —
+    // replay must reproduce it bit-identically. Skipped on speculative
+    // clones (they share brains_ but are never hashed for replay anyway).
+    if (brains_ && !speculative) mix(brain_state_hash(*brains_));
     mix(static_cast<std::uint64_t>(static_cast<std::uint32_t>(gen_origin_x)));
     mix(static_cast<std::uint64_t>(static_cast<std::uint32_t>(gen_origin_y)));
     mix(kinds.counter());
@@ -4882,7 +6300,10 @@ std::uint64_t World::state_hash() const {
         };
         mixv(terrain.elevation); mixv(terrain.moisture); mixv(terrain.temperature);
         mixv(terrain.vegetation); mixv(terrain.slope); mixv(terrain.wind_x); mixv(terrain.wind_y);
-        mixv(terrain.water_table);
+        mixv(terrain.water_table); mixv(terrain.traffic_wear);
+        mixv(terrain.pollution);
+        mixv(terrain.support_strength); mixv(terrain.overburden_load);
+        mixv(terrain.conductivity);
         for (std::uint8_t x : terrain.water) mix(x);
     }
     if (!subsurface.empty()) {
@@ -5051,6 +6472,24 @@ std::uint64_t World::state_hash() const {
             mixs(act); mix(static_cast<std::uint64_t>(cnt));
         }
         mix(static_cast<std::uint64_t>(m.ostracism_accum));
+        mix(static_cast<std::uint64_t>(m.political_accum));
+        mix(static_cast<std::uint64_t>(m.myth_accum));
+        // v27: tribal doctrines (oral tradition) + drift accumulator
+        mix(static_cast<std::uint64_t>(m.doctrine_accum));
+        mix(m.doctrines.size());
+        for (const AgentMind::DoctrineSlot& d : m.doctrines) {
+            mix(static_cast<std::uint64_t>(d.trig_kind));
+            mix(static_cast<std::uint64_t>(d.trig_prop));
+            mix(static_cast<std::uint64_t>(d.trig_thr));
+            mix(d.trig_id);
+            mixs(d.trig_text);
+            mix(static_cast<std::uint64_t>(
+                static_cast<std::int64_t>(d.verb) + 2));
+            mix(static_cast<std::uint64_t>(d.valence + 1000));
+            mix(static_cast<std::uint64_t>(d.depth));
+            mix(d.seed);
+            mix(d.last_tick);
+        }
     }
     return h;
 }
@@ -5062,7 +6501,7 @@ std::uint64_t World::state_hash() const {
 namespace {
 
 constexpr std::uint32_t kSaveMagic = 0x444C5753u;   // 'SWLD'
-constexpr std::uint32_t kSaveFormat = 15;            // v3: event.spawned, belief.self_evidence; v4: rng stream counters; v5: event failed/failure/conditions; v6: mind discovery records; v7: record failed_conditions + sample_entities; v8: entity genome; v9: social tie weights; v10: entity last_metabolized; v11: gen_cells_ + mind memory/visited_cells; v12: ledger archive state; v13: memory/discovery engrams (Ebbinghaus); v14: neuro state, panic_relief, born_memories; v15: recent_witnessed, sublimation_relief, ostracism_accum
+constexpr std::uint32_t kSaveFormat = 29;            // v3: event.spawned, belief.self_evidence; v4: rng stream counters; v5: event failed/failure/conditions; v6: mind discovery records; v7: record failed_conditions + sample_entities; v8: entity genome; v9: social tie weights; v10: entity last_metabolized; v11: gen_cells_ + mind memory/visited_cells; v12: ledger archive state; v13: memory/discovery engrams (Ebbinghaus); v14: neuro state, panic_relief, born_memories; v15: recent_witnessed, sublimation_relief, ostracism_accum; v16: political_accum; v17: terrain.traffic_wear; v18: myth_accum; v19: ruleset; v20: CL-1 BrainStore; v21: Transition.w1h (dream replay); v22: synthesized materials; v23: brain tried-combo set; v24: terrain.pollution; v25: brain h widened to 128 (hidden up to 128); v26: sensor 115ch / label 26ch (conditioning tail); v27: mind doctrines + doctrine_accum (oral tradition); v28: terrain support_strength/overburden_load/conductivity + sensor 117ch / label 28ch; v29: connectome brain (genome params + LIF state + delay rings; synapses re-derived)
 
 struct Writer {
     std::ofstream f;
@@ -5148,6 +6587,23 @@ bool World::save(const std::string& path, std::string* err) const {
     w.put(kSaveMagic); w.put(kSaveFormat);
     w.put(world_seed); w.put(generator_version); w.put(gen_origin_x); w.put(gen_origin_y);
     w.put(clock_.tick());
+    // synthesized materials (v22): must precede entities so material names
+    // resolve during load. One record per invented recipe, carrying the
+    // full MaterialDef props so the registry rebuilds identically.
+    w.put(static_cast<std::uint64_t>(synthesized_.size()));
+    for (const SynthRecord& r : synthesized_) {
+        w.put(r.synth_id); w.str(r.verb);
+        w.put(r.parent_a); w.put(r.parent_b); w.put(r.temp_band);
+        w.put(r.actor); w.put(r.tick);
+        const MaterialDef* md = materials.find(r.material);
+        w.str(md ? md->name : "");
+        w.put(static_cast<std::uint32_t>(md ? md->props.size() : 0));
+        if (md) for (const auto& [pid, v] : md->props) {
+            const PropertyDef* pd = props.find(pid);
+            w.str(pd ? pd->name : "");
+            w.value(v);
+        }
+    }
     // entities (creation order preserved -> kind ids and entity ids replay)
     w.put(static_cast<std::uint64_t>(entities.size()));
     for (const auto& e : entities) {
@@ -5178,6 +6634,11 @@ bool World::save(const std::string& path, std::string* err) const {
     write_i32vec(w, terrain.temperature); write_i32vec(w, terrain.vegetation);
     write_i32vec(w, terrain.slope); write_i32vec(w, terrain.wind_x);
     write_i32vec(w, terrain.wind_y); write_i32vec(w, terrain.water_table);
+    write_i32vec(w, terrain.traffic_wear);
+    write_i32vec(w, terrain.pollution);
+    write_i32vec(w, terrain.support_strength);
+    write_i32vec(w, terrain.overburden_load);
+    write_i32vec(w, terrain.conductivity);
     write_u8vec(w, terrain.water);
     // subsurface
     w.put(subsurface.w); w.put(subsurface.h); w.put(subsurface.ox); w.put(subsurface.oy);
@@ -5198,6 +6659,13 @@ bool World::save(const std::string& path, std::string* err) const {
     // materialized-cell bookkeeping (lazy region generation, v11)
     w.put(static_cast<std::uint64_t>(gen_cells_.size()));
     for (const auto& [gx, gy] : gen_cells_) { w.put(gx); w.put(gy); }
+    // v28: pending structural/conduction evaluations are live state —
+    // metabolize moves mark cells for the NEXT advance, so the maps are
+    // non-empty at save time and must round-trip or post-load diverges.
+    w.put(static_cast<std::uint64_t>(structural_dirty_.size()));
+    for (const auto& [k, t] : structural_dirty_) { w.put(k); w.put(t); }
+    w.put(static_cast<std::uint64_t>(conductive_dirty_.size()));
+    for (const auto& [k, t] : conductive_dirty_) { w.put(k); w.put(t); }
     // relations
     w.put(static_cast<std::uint64_t>(relations.edges().size()));
     for (const Relation& r : relations.edges()) { w.put(r.a); w.str(r.type); w.put(r.b); }
@@ -5348,12 +6816,143 @@ bool World::save(const std::string& path, std::string* err) const {
             w.str(act); w.put(static_cast<std::uint64_t>(cnt));
         }
         w.put(static_cast<std::int64_t>(m.ostracism_accum));
+        w.put(static_cast<std::int64_t>(m.political_accum));
+        w.put(static_cast<std::int64_t>(m.myth_accum));
+        // v27: tribal doctrines (oral tradition) + drift accumulator —
+        // trig_prop stored by NAME like every other content reference
+        w.put(static_cast<std::int64_t>(m.doctrine_accum));
+        w.put(static_cast<std::uint32_t>(m.doctrines.size()));
+        for (const AgentMind::DoctrineSlot& d : m.doctrines) {
+            w.put(static_cast<std::uint8_t>(d.trig_kind));
+            if (d.trig_prop != kNoProp) {
+                const PropertyDef* pd = props.find(d.trig_prop);
+                w.str(pd ? pd->name : std::string());
+            } else {
+                w.str(std::string());
+            }
+            w.put(d.trig_thr);
+            w.put(d.trig_id);
+            w.str(d.trig_text);
+            w.put(static_cast<std::int32_t>(d.verb));
+            w.put(d.valence);
+            w.put(d.depth);
+            w.put(d.seed);
+            w.put(d.last_tick);
+        }
     }
     // rng stream counters; v5: event failed/failure/conditions (v4): stochastic laws must replay after load
     w.put(seed);
     w.put(gen_sea_level);
     w.put(static_cast<std::uint32_t>(rngs_.size()));
     for (const auto& [name, rg] : rngs_) { w.str(name); w.put(rg->state()); }
+    w.put(ruleset);                                   // v19
+    // v20: CL-1 brain store (arena bookkeeping + live slots)
+    w.boolean(brains_ != nullptr);
+    if (brains_) {
+        BrainStore& bs = *brains_;
+        w.put(bs.arena.capacity_cells());
+        w.put(bs.arena.used_cells());
+        w.put(bs.arena.live_bytes());
+        const auto& fl = bs.arena.free_lists();
+        w.put(static_cast<std::uint32_t>(fl.size()));
+        for (const auto& v : fl) {
+            w.put(static_cast<std::uint32_t>(v.size()));
+            for (std::uint64_t x : v) w.put(x);
+        }
+        w.put(static_cast<std::uint64_t>(bs.slots.size()));
+        for (const auto& [nid, s] : bs.slots) {
+            w.put(nid);
+            // v29: connectome genome params (synapses are re-derived)
+            w.boolean(s.genome.valid);
+            w.put(s.genome.hidden); w.put(s.genome.lr_permille);
+            w.put(s.genome.trace_decay); w.put(s.genome.mut_scale);
+            w.str(std::string(
+                reinterpret_cast<const char*>(s.genome.slow.data()),
+                s.genome.slow.size()));
+            // v29: neural dynamic state — membranes, pending kicks, module
+            // clocks, delay rings. CSR synapses/weights are NOT stored:
+            // they regenerate deterministically from (world_seed, entity,
+            // genome) at load.
+            const BrainNet& n = s.net;
+            w.put(static_cast<std::uint32_t>(n.neuron_count));
+            w.put(static_cast<std::uint32_t>(n.syn_count));
+            w.put(n.tick); w.put(n.pending_mask); w.put(n.dropped_kicks);
+            w.put(n.spikes);                                   // v29
+            for (const BrainNeuronState& ns : n.st) {
+                w.put(ns.membrane); w.put(ns.syn_input);
+                w.put(static_cast<std::uint8_t>(ns.refractory_left));
+                w.put(static_cast<std::uint8_t>(ns.flags));
+            }
+            for (const BrainModuleState& ms : n.modules) {
+                w.put(ms.last_run); w.put(ms.event_accum);
+                w.put(ms.scalar);
+            }
+            for (const auto& ring : n.ring) {
+                w.put(static_cast<std::uint32_t>(ring.size()));
+                for (std::uint32_t idx : ring) w.put(idx);
+            }
+            w.str(std::string(reinterpret_cast<const char*>(s.last_action.data()),
+                              s.last_action.size()));
+            w.boolean(s.pending.valid);
+            w.str(std::string(reinterpret_cast<const char*>(s.pending.s.data()),
+                              s.pending.s.size()));
+            w.str(std::string(reinterpret_cast<const char*>(s.pending.a.data()),
+                              s.pending.a.size()));
+            w.put(s.pending.tick);
+            w.put(s.pending.pm_a); w.put(s.pending.pm_b);
+            w.put(s.pending.pm_pos.x); w.put(s.pending.pm_pos.y);  // v29
+            w.put(s.pending.pm_target);                            // v29
+            w.put(s.replay_next); w.put(s.replay_count);
+            w.put(s.mac_pending); w.put(s.mac_frac);
+            for (const Transition& t : s.replay) {
+                w.boolean(t.valid); w.put(t.event_id);
+                w.put(t.sigma); w.put(t.charge);
+                w.str(std::string(reinterpret_cast<const char*>(t.s.data()), t.s.size()));
+                w.str(std::string(reinterpret_cast<const char*>(t.a.data()), t.a.size()));
+                w.str(std::string(reinterpret_cast<const char*>(t.y.data()), t.y.size()));
+                w.str(std::string(reinterpret_cast<const char*>(t.wh.data()), t.wh.size()));
+                w.str(std::string(reinterpret_cast<const char*>(t.w1h.data()), t.w1h.size()));
+            }
+            w.put(s.tried_next);                          // v23
+            for (std::uint64_t k : s.tried) w.put(k);
+            // v29: vital state — neuromodulators, emotion, homeostatic
+            // drives, fear conditioning, attention gains, working memory
+            const BrainVital& v = s.vital;
+            for (std::int16_t m : v.mod) w.put(m);
+            for (std::int16_t e : v.emo) w.put(e);
+            w.put(v.drive_hunger); w.put(v.drive_thirst);
+            w.put(v.drive_fatigue); w.put(v.drive_temp);
+            w.put(v.drive_stress); w.put(v.drive_repro);
+            for (const BrainVital::FearTrace& f : v.fears) {
+                w.put(f.ctx); w.put(f.valence); w.put(f.strength); w.put(f.last);
+            }
+            for (std::int16_t g : v.attn_gain) w.put(g);
+            w.put(v.attn_last); w.put(v.sleep_pressure); w.put(v.mod_accum);
+            w.put(v.wm_verb); w.put(v.wm_target); w.put(v.wm_conf);
+            w.put(v.last_reward); w.put(v.last_sigma); w.put(v.last_charge);
+            // Phase 6: RPE expected outcomes + learned synaptic deltas
+            for (std::int16_t e : v.exp_rew) w.put(e);
+            w.put(v.last_rpe);
+            w.str(std::string(reinterpret_cast<const char*>(n.dw.data()),
+                              n.dw.size()));
+            // Phase 7-8: goals, social memory, comm reliability, planning
+            const BrainCognition& cg = s.cog;
+            for (const BrainGoal& g : cg.goals) {
+                w.put(g.verb); w.put(g.target); w.put(g.priority);
+                w.put(g.origin); w.put(g.last);
+                w.boolean(g.active);
+            }
+            for (const BrainSocial& so : cg.social) {
+                w.put(so.key); w.put(so.trust); w.put(so.familiarity);
+                w.put(so.last);
+            }
+            w.put(cg.comm_rel); w.put(cg.conflict);
+            w.put(cg.plan_trigger); w.put(cg.plan_ops);
+        }
+        w.put(bs.wm_err_sum); w.put(bs.wm_n);
+        w.put(bs.sigma_sum); w.put(bs.sigma_n);
+        w.put(bs.surprise_events);
+    }
     w.f.close();
     if (!w.ok()) { if (err) *err = "save: write failed"; return false; }
     return true;
@@ -5376,13 +6975,47 @@ bool World::load(const std::string& path, std::string* err) {
     if (gver > kGeneratorVersion) return fail("generator_version too new for this build");
 
     // reset world truth (content registries stay — names must resolve)
-    entities.clear(); index_.clear(); touched_.clear(); spatial.clear(); relations.clear(); social_.clear(); ledger.clear(); minds_.clear();
+    entities.clear(); index_.clear(); by_kind_.clear(); touched_.clear(); spatial.clear(); relations.clear(); social_.clear(); ledger.clear(); minds_.clear(); brains_.reset();
     rngs_.clear();
     gen_spawned_.clear();
+    synthesized_.clear();
     kinds = EntityRegistry{};
     clock_.tick_ = etick;
     world_seed = wseed; generator_version = gver;
     gen_origin_x = ox; gen_origin_y = oy;
+
+    // synthesized materials (v22): rebuild registry defs BEFORE entities so
+    // their material names resolve below. Order is preserved -> MaterialIds
+    // match the saving world exactly.
+    if (fmt >= 22) {
+        std::uint64_t sc = 0;
+        if (!r.get(sc) || sc > (1u << 20)) return fail("bad synth count");
+        for (std::uint64_t i = 0; i < sc; ++i) {
+            SynthRecord rec;
+            std::string mname, pname;
+            std::uint32_t pc = 0;
+            if (!r.get(rec.synth_id) || !r.str(rec.verb) ||
+                !r.get(rec.parent_a) || !r.get(rec.parent_b) ||
+                !r.get(rec.temp_band) || !r.get(rec.actor) ||
+                !r.get(rec.tick) || !r.str(mname) || !r.get(pc) ||
+                pc > (1u << 20)) return fail("truncated synth record");
+            MaterialDef def;
+            def.name = mname;
+            def.provenance = "synthesized";
+            for (std::uint32_t j = 0; j < pc; ++j) {
+                Value v;
+                if (!r.str(pname) || !r.value(v))
+                    return fail("truncated synth prop");
+                const PropertyDef* pd = props.find_name(pname);
+                if (!pd) return fail("unknown synth prop: " + pname);
+                def.props[pd->id] = v;
+            }
+            rec.material = materials.add(std::move(def));
+            if (rec.material == kNoMaterial)
+                return fail("synth material rejected: " + mname);
+            synthesized_.push_back(rec);
+        }
+    }
 
     std::uint64_t ec = 0;
     if (!r.get(ec) || ec > (1ull << 32)) return fail("bad entity count");
@@ -5424,6 +7057,7 @@ bool World::load(const std::string& path, std::string* err) {
         }
         if (!r.get(e->last_metabolized)) return fail("truncated entity tick");
         index_[id] = entities.size();
+        by_kind_[e->kind_name.interned()].push_back(id);
         entities.push_back(std::move(e));
         spatial.insert(id, {px, py});
     }
@@ -5437,7 +7071,21 @@ bool World::load(const std::string& path, std::string* err) {
         !read_i32vec(r, terrain.temperature) || !read_i32vec(r, terrain.vegetation) ||
         !read_i32vec(r, terrain.slope) || !read_i32vec(r, terrain.wind_x) ||
         !read_i32vec(r, terrain.wind_y) || !read_i32vec(r, terrain.water_table) ||
-        !read_u8vec(r, terrain.water)) return fail("truncated terrain");
+        !read_i32vec(r, terrain.traffic_wear) ||
+        !read_i32vec(r, terrain.pollution)) return fail("truncated terrain");
+    // v28 structural/conduction fields sit between pollution and water
+    if (fmt >= 28) {
+        if (!read_i32vec(r, terrain.support_strength) ||
+            !read_i32vec(r, terrain.overburden_load) ||
+            !read_i32vec(r, terrain.conductivity))
+            return fail("truncated terrain fields");
+    } else {
+        const std::size_t nf = terrain.elevation.size();
+        terrain.support_strength.assign(nf, 0);
+        terrain.overburden_load.assign(nf, 0);
+        terrain.conductivity.assign(nf, 0);
+    }
+    if (!read_u8vec(r, terrain.water)) return fail("truncated terrain");
 
     int sw = 0, sh = 0, sox = 0, soy = 0, sdepth = 0; std::uint32_t scc = 0;
     if (!r.get(sw) || !r.get(sh) || !r.get(sox) || !r.get(soy) ||
@@ -5478,6 +7126,27 @@ bool World::load(const std::string& path, std::string* err) {
             int gx = 0, gy = 0;
             if (!r.get(gx) || !r.get(gy)) return fail("truncated gen cell");
             gen_cells_.emplace(gx, gy);
+        }
+    }
+    if (fmt >= 28) {
+        structural_dirty_.clear(); conductive_dirty_.clear();
+        std::uint64_t sd2 = 0;
+        if (!r.get(sd2) || sd2 > (1ull << 32))
+            return fail("bad structural-dirty count");
+        for (std::uint64_t i = 0; i < sd2; ++i) {
+            std::uint64_t k = 0; std::uint32_t t = 0;
+            if (!r.get(k) || !r.get(t))
+                return fail("truncated structural-dirty entry");
+            structural_dirty_[k] = t;
+        }
+        std::uint64_t cd2 = 0;
+        if (!r.get(cd2) || cd2 > (1ull << 32))
+            return fail("bad conductive-dirty count");
+        for (std::uint64_t i = 0; i < cd2; ++i) {
+            std::uint64_t k = 0; std::uint32_t t = 0;
+            if (!r.get(k) || !r.get(t))
+                return fail("truncated conductive-dirty entry");
+            conductive_dirty_[k] = t;
         }
     }
 
@@ -5771,8 +7440,87 @@ bool World::load(const std::string& path, std::string* err) {
                 std::int64_t oa = 0;
                 if (!r.get(oa)) return fail("truncated ostracism_accum");
                 m.ostracism_accum = oa;
+                std::int64_t pa2 = 0;
+                if (!r.get(pa2)) return fail("truncated political_accum");
+                m.political_accum = pa2;
+                if (fmt >= 18) {
+                    std::int64_t ma2 = 0;
+                    if (!r.get(ma2)) return fail("truncated myth_accum");
+                    m.myth_accum = ma2;
+                }
+                if (fmt >= 27) {
+                    std::int64_t da2 = 0;
+                    if (!r.get(da2)) return fail("truncated doctrine_accum");
+                    m.doctrine_accum = da2;
+                    std::uint32_t dn = 0;
+                    if (!r.get(dn) || dn > 64)
+                        return fail("bad doctrines");
+                    for (std::uint32_t j = 0; j < dn; ++j) {
+                        AgentMind::DoctrineSlot d;
+                        std::uint8_t tk = 0;
+                        if (!r.get(tk)) return fail("truncated doctrine");
+                        d.trig_kind = tk;
+                        std::string pname;
+                        if (!r.str(pname))
+                            return fail("truncated doctrine prop");
+                        if (!pname.empty()) {
+                            const PropertyDef* pd =
+                                props.find_name(pname);
+                            d.trig_prop = pd ? pd->id : kNoProp;
+                        }
+                        std::int32_t vv = 0;
+                        if (!r.get(d.trig_thr) || !r.get(d.trig_id) ||
+                            !r.str(d.trig_text) || !r.get(vv) ||
+                            !r.get(d.valence) || !r.get(d.depth) ||
+                            !r.get(d.seed) || !r.get(d.last_tick))
+                            return fail("truncated doctrine");
+                        d.verb = vv;
+                        m.doctrines.push_back(d);
+                    }
+                }
             }
             minds_[nid] = std::move(m);
+        }
+        // Phase 12.4: rebuild the wear dirty-set from terrain truth —
+        // deterministic scan, no extra serialized state needed.
+        wear_cells_.clear();
+        if (!terrain.traffic_wear.empty()) {
+            for (int gy = 0; gy < terrain.h; ++gy)
+                for (int gx = 0; gx < terrain.w; ++gx) {
+                    const std::size_t ci =
+                        static_cast<std::size_t>(gy) * terrain.w + gx;
+                    if (terrain.traffic_wear[ci] > 0)
+                        wear_cells_.insert(
+                            (static_cast<std::uint64_t>(
+                                 static_cast<std::uint32_t>(
+                                     gx + terrain.ox)) << 32) |
+                            static_cast<std::uint32_t>(gy + terrain.oy));
+                }
+        }
+        // v28: rebuild the structural field-cell set from loaded terrain —
+        // dirty maps round-trip explicitly; for v28 the fields are already
+        // derived so skip the first-advance seed (fmt<28 keeps lazy seed).
+        field_cells_.clear();
+        field_seeded_ = (fmt >= 28);
+        cover_dirty_ = true; cover_sig_ = -1;
+        if (!terrain.support_strength.empty()) {
+            const std::size_t nf = terrain.elevation.size();
+            for (std::size_t ci = 0; ci < nf; ++ci) {
+                if (terrain.support_strength[ci] > 0 ||
+                    (!terrain.overburden_load.empty() &&
+                     terrain.overburden_load[ci] > 0) ||
+                    (!terrain.conductivity.empty() &&
+                     terrain.conductivity[ci] > 0)) {
+                    const int lgx = static_cast<int>(ci % terrain.w);
+                    const int lgy = static_cast<int>(ci / terrain.w);
+                    const int ggx = lgx + terrain.ox;
+                    const int ggy = lgy + terrain.oy;
+                    field_cells_.insert(
+                        (static_cast<std::uint64_t>(
+                             static_cast<std::uint32_t>(ggx)) << 32) |
+                        static_cast<std::uint32_t>(ggy));
+                }
+            }
         }
     }
     if (fmt >= 4) {
@@ -5788,6 +7536,229 @@ bool World::load(const std::string& path, std::string* err) {
             rng(name).set_state(ctr);
         }
     }
+    ruleset = 0;
+    if (fmt >= 19 && !r.get(ruleset)) return fail("truncated ruleset");
+    // v20: CL-1 brain store
+    if (fmt >= 20) {
+        std::uint8_t has_brains = 0;
+        if (!r.get(has_brains)) return fail("truncated brain flag");
+        if (has_brains) {
+            auto bs = std::make_shared<BrainStore>();
+            std::uint64_t cells = 0, hw = 0, live = 0;
+            if (!r.get(cells) || !r.get(hw) || !r.get(live))
+                return fail("truncated brain arena");
+            std::uint32_t nfl = 0;
+            if (!r.get(nfl) || nfl > (1u << 20)) return fail("bad brain free lists");
+            std::vector<std::vector<std::uint64_t>> fl(nfl);
+            for (auto& v : fl) {
+                std::uint32_t n = 0;
+                if (!r.get(n) || n > (1u << 24)) return fail("bad brain free list");
+                v.resize(n);
+                for (auto& x : v) if (!r.get(x)) return fail("truncated brain free list");
+            }
+            bs->arena.restore_state(cells, hw, live, fl);
+            std::uint64_t nslots = 0;
+            if (!r.get(nslots) || nslots > (1u << 22)) return fail("bad brain slot count");
+            for (std::uint64_t i = 0; i < nslots; ++i) {
+                EntityId nid = 0;
+                if (!r.get(nid)) return fail("truncated brain slot");
+                if (fmt >= 29) {
+                    // ---- v29 connectome brain ----------------------------------
+                    BrainSlot s;
+                    std::uint8_t gv = 0;
+                    if (!r.get(gv) || !r.get(s.genome.hidden) ||
+                        !r.get(s.genome.lr_permille) ||
+                        !r.get(s.genome.trace_decay) ||
+                        !r.get(s.genome.mut_scale))
+                        return fail("truncated brain genome");
+                    s.genome.valid = gv != 0;
+                    std::string gblob;
+                    if (!r.str(gblob)) return fail("truncated brain genome slow");
+                    s.genome.slow.assign(gblob.begin(), gblob.end());
+                    brainnet_sanitize(s.genome.slow);
+                    std::uint32_t nn = 0, nsyn = 0;
+                    if (!r.get(nn) || !r.get(nsyn))
+                        return fail("truncated brain net header");
+                    const BrainNetParams bp = brainnet_params_of(s.genome);
+                    s.net.init(world_seed, nid, bp.pops, bp.threshold,
+                               bp.reset, bp.leak_shift, bp.refractory,
+                               bp.ei_permille, bp.density_permille,
+                               bp.tract_gain);
+                    if (s.net.neuron_count != nn || s.net.syn_count != nsyn)
+                        return fail("brain connectome mismatch");
+                    if (!r.get(s.net.tick) || !r.get(s.net.pending_mask) ||
+                        !r.get(s.net.dropped_kicks) || !r.get(s.net.spikes))
+                        return fail("truncated brain net clocks");
+                    for (BrainNeuronState& ns : s.net.st) {
+                        std::uint8_t rf = 0, fl = 0;
+                        if (!r.get(ns.membrane) || !r.get(ns.syn_input) ||
+                            !r.get(rf) || !r.get(fl))
+                            return fail("truncated brain neuron");
+                        ns.refractory_left = rf; ns.flags = fl;
+                    }
+                    for (BrainModuleState& ms : s.net.modules) {
+                        if (!r.get(ms.last_run) || !r.get(ms.event_accum) ||
+                            !r.get(ms.scalar))
+                            return fail("truncated brain module");
+                    }
+                    for (auto& ring : s.net.ring) {
+                        std::uint32_t cnt = 0;
+                        if (!r.get(cnt) || cnt > (1u << 20))
+                            return fail("bad brain ring");
+                        ring.resize(cnt);
+                        for (std::uint32_t& idx : ring)
+                            if (!r.get(idx)) return fail("truncated brain ring");
+                    }
+                    std::string ablob, ps, pa;
+                    std::uint8_t pv = 0;
+                    if (!r.str(ablob) || ablob.size() != s.last_action.size() ||
+                        !r.get(pv) || !r.str(ps) || ps.size() != s.pending.s.size() ||
+                        !r.str(pa) || pa.size() != s.pending.a.size() ||
+                        !r.get(s.pending.tick) ||
+                        !r.get(s.pending.pm_a) || !r.get(s.pending.pm_b) ||
+                        !r.get(s.pending.pm_pos.x) ||
+                        !r.get(s.pending.pm_pos.y) ||
+                        !r.get(s.pending.pm_target))
+                        return fail("truncated brain pending");
+                    s.pending.valid = pv != 0;
+                    std::memcpy(s.last_action.data(), ablob.data(), ablob.size());
+                    std::memcpy(s.pending.s.data(), ps.data(), ps.size());
+                    std::memcpy(s.pending.a.data(), pa.data(), pa.size());
+                    if (!r.get(s.replay_next) || !r.get(s.replay_count) ||
+                        !r.get(s.mac_pending) || !r.get(s.mac_frac))
+                        return fail("truncated brain replay head");
+                    for (Transition& t : s.replay) {
+                        std::uint8_t tv = 0;
+                        if (!r.get(tv) || !r.get(t.event_id) || !r.get(t.sigma) ||
+                            !r.get(t.charge)) return fail("truncated brain transition");
+                        t.valid = tv != 0;
+                        std::string sb, ab, yb, wb, h1b;
+                        if (!r.str(sb) || sb.size() != t.s.size() ||
+                            !r.str(ab) || ab.size() != t.a.size() ||
+                            !r.str(yb) || yb.size() != t.y.size() ||
+                            !r.str(wb) || wb.size() != t.wh.size() ||
+                            !r.str(h1b) || h1b.size() != t.w1h.size())
+                            return fail("truncated brain transition vecs");
+                        std::memcpy(t.s.data(), sb.data(), sb.size());
+                        std::memcpy(t.a.data(), ab.data(), ab.size());
+                        std::memcpy(t.y.data(), yb.data(), yb.size());
+                        std::memcpy(t.wh.data(), wb.data(), wb.size());
+                        std::memcpy(t.w1h.data(), h1b.data(), h1b.size());
+                    }
+                    if (!r.get(s.tried_next))
+                        return fail("truncated brain tried");
+                    for (std::uint64_t& k : s.tried)
+                        if (!r.get(k)) return fail("truncated brain tried");
+                    // v29 vital state
+                    BrainVital& v = s.vital;
+                    for (std::int16_t& m : v.mod)
+                        if (!r.get(m)) return fail("truncated brain mod");
+                    for (std::int16_t& e : v.emo)
+                        if (!r.get(e)) return fail("truncated brain emo");
+                    if (!r.get(v.drive_hunger) || !r.get(v.drive_thirst) ||
+                        !r.get(v.drive_fatigue) || !r.get(v.drive_temp) ||
+                        !r.get(v.drive_stress) || !r.get(v.drive_repro))
+                        return fail("truncated brain drives");
+                    for (BrainVital::FearTrace& f : v.fears)
+                        if (!r.get(f.ctx) || !r.get(f.valence) ||
+                            !r.get(f.strength) || !r.get(f.last))
+                            return fail("truncated brain fears");
+                    for (std::int16_t& g : v.attn_gain)
+                        if (!r.get(g)) return fail("truncated brain attn");
+                    if (!r.get(v.attn_last) || !r.get(v.sleep_pressure) ||
+                        !r.get(v.mod_accum) || !r.get(v.wm_verb) ||
+                        !r.get(v.wm_target) || !r.get(v.wm_conf) ||
+                        !r.get(v.last_reward) || !r.get(v.last_sigma) ||
+                        !r.get(v.last_charge))
+                        return fail("truncated brain vital");
+                    // Phase 6-8 state
+                    for (std::int16_t& e : v.exp_rew)
+                        if (!r.get(e)) return fail("truncated brain exp_rew");
+                    if (!r.get(v.last_rpe))
+                        return fail("truncated brain rpe");
+                    std::string dwblob;
+                    if (!r.str(dwblob) || dwblob.size() != s.net.dw.size())
+                        return fail("truncated brain dw");
+                    std::memcpy(s.net.dw.data(), dwblob.data(),
+                                dwblob.size());
+                    BrainCognition& cg = s.cog;
+                    for (BrainGoal& g : cg.goals) {
+                        std::uint8_t ga = 0;
+                        if (!r.get(g.verb) || !r.get(g.target) ||
+                            !r.get(g.priority) || !r.get(g.origin) ||
+                            !r.get(g.last) || !r.get(ga))
+                            return fail("truncated brain goals");
+                        g.active = ga != 0;
+                    }
+                    for (BrainSocial& so : cg.social)
+                        if (!r.get(so.key) || !r.get(so.trust) ||
+                            !r.get(so.familiarity) || !r.get(so.last))
+                            return fail("truncated brain social");
+                    if (!r.get(cg.comm_rel) || !r.get(cg.conflict) ||
+                        !r.get(cg.plan_trigger) || !r.get(cg.plan_ops))
+                        return fail("truncated brain cognition");
+                    bs->slots.emplace(nid, std::move(s));
+                } else {
+                    // ---- v20..v28 legacy monolithic brain: parse-and-discard --
+                    // The old MLP/minGRU slot cannot map onto the connectome;
+                    // brains regenerate lazily via brain_slot() on the next
+                    // decide. We still consume the bytes to keep the stream
+                    // aligned.
+                    std::int32_t l_hidden = 0, l_lr = 0, l_td = 0, l_ms = 0;
+                    std::uint64_t l_woff = 0, l_wbytes = 0;
+                    if (!r.get(l_hidden) || !r.get(l_lr) || !r.get(l_td) ||
+                        !r.get(l_ms) || !r.get(l_woff) || !r.get(l_wbytes))
+                        return fail("truncated brain slot");
+                    std::string wblob, hblob, ablob;
+                    if (!r.str(wblob) || wblob.size() != l_wbytes)
+                        return fail("truncated brain weights");
+                    if (!r.str(hblob) || hblob.size() != 128 * sizeof(std::int16_t))
+                        return fail("truncated brain hidden");
+                    if (!r.str(ablob) || ablob.size() != kActionVerbs)
+                        return fail("truncated brain action");
+                    std::int32_t l_rn = 0, l_rc = 0;
+                    std::int64_t l_mp = 0, l_mf = 0;
+                    if (!r.get(l_rn) || !r.get(l_rc) ||
+                        !r.get(l_mp) || !r.get(l_mf))
+                        return fail("truncated brain replay head");
+                    constexpr std::size_t kLegacyFastLen =
+                        static_cast<std::size_t>(kLabelChannels) * 96;
+                    std::string fblob, anblob;
+                    if (!r.str(fblob) || fblob.size() != kLegacyFastLen ||
+                        !r.str(anblob) || anblob.size() != kLegacyFastLen)
+                        return fail("truncated brain plasticity");
+                    for (int ti = 0; ti < 16; ++ti) {
+                        std::uint8_t tv = 0;
+                        std::uint64_t teid = 0;
+                        std::uint16_t tsig = 0, tch = 0;
+                        if (!r.get(tv) || !r.get(teid) || !r.get(tsig) ||
+                            !r.get(tch)) return fail("truncated brain transition");
+                        std::string sb, ab, yb, wb;
+                        if (!r.str(sb) || !r.str(ab) || !r.str(yb) || !r.str(wb))
+                            return fail("truncated brain transition vecs");
+                        if (fmt >= 21) {
+                            std::string h1b;
+                            if (!r.str(h1b))
+                                return fail("truncated brain transition w1h");
+                        }
+                    }
+                    if (fmt >= 23) {
+                        std::int32_t l_tn = 0;
+                        if (!r.get(l_tn)) return fail("truncated brain tried");
+                        for (int ti = 0; ti < 64; ++ti) {
+                            std::uint64_t k = 0;
+                            if (!r.get(k)) return fail("truncated brain tried");
+                        }
+                    }
+                }
+            }
+            if (!r.get(bs->wm_err_sum) || !r.get(bs->wm_n) ||
+                !r.get(bs->sigma_sum) || !r.get(bs->sigma_n) ||
+                !r.get(bs->surprise_events))
+                return fail("truncated brain stats");
+            brains_ = std::move(bs);
+        }
+    }
     r.f.close();
     if (!r.ok()) return fail("read failed");
     return true;
@@ -5798,8 +7769,8 @@ bool World::load(const std::string& path, std::string* err) {
 namespace {
 
 std::uint32_t lang_prop_id(const World& w, const char* n) {
-    const PropertyDef* d = w.props.find_name(n);
-    return d ? d->id : kNoProp;
+    static thread_local LitPidCache c_;
+    return c_.get(w.props, n);
 }
 
 // Deterministic u32 seed: FNV-style mix over a composed key. Every "random"
@@ -5836,11 +7807,11 @@ std::string render_seed(std::uint32_t seed, std::int64_t syllables,
     return out;
 }
 
-bool lang_is_lang_entity(const Entity& e) { return e.kind_name == "language"; }
-bool lang_is_entry(const Entity& e)    { return e.kind_name == "lexical_entry"; }
-bool lang_is_concept(const Entity& e)  { return e.kind_name == "semantic_concept"; }
-bool lang_is_atom(const Entity& e)    { return e.kind_name == "semantic_atom"; }
-bool lang_is_inscription(const Entity& e){ return e.kind_name == "inscription"; }
+bool lang_is_lang_entity(const Entity& e) { return e.kind_name == SIMLAB_KIND("language"); }
+bool lang_is_entry(const Entity& e)    { return e.kind_name == SIMLAB_KIND("lexical_entry"); }
+bool lang_is_concept(const Entity& e)  { return e.kind_name == SIMLAB_KIND("semantic_concept"); }
+bool lang_is_atom(const Entity& e)    { return e.kind_name == SIMLAB_KIND("semantic_atom"); }
+bool lang_is_inscription(const Entity& e){ return e.kind_name == SIMLAB_KIND("inscription"); }
 
 // Familiarity an NPC holds for a lexical_entry entity, stored as an ordinary
 // belief keyed "lex:<entry_id>" — beliefs already serialize, decay-adjacent
@@ -5919,9 +7890,19 @@ void World::language_tick(std::uint64_t now) {
     constexpr std::size_t kMaxCoinagePerPass = 64;
     // verb vocabulary of the whole community: a decomposed token matching a
     // known action is an action atom (kind 2), everything else kind 1.
+    // Built lazily: only a pass that actually coins a compositional word
+    // needs it (known_actions never change during this pass, so the lazy
+    // set equals the eager one — this used to be rebuilt every tick).
     std::set<std::string> verbs;
-    for (const auto& [mid, m] : minds_)
-        for (const std::string& a : m.known_actions) verbs.insert(a);
+    bool verbs_built = false;
+    auto get_verbs = [&]() -> const std::set<std::string>& {
+        if (!verbs_built) {
+            for (const auto& [mid, m] : minds_)
+                for (const std::string& a : m.known_actions) verbs.insert(a);
+            verbs_built = true;
+        }
+        return verbs;
+    };
 
     for (auto& [mid, m] : minds_) {
         if (coined >= kMaxCoinagePerPass) break;
@@ -6031,7 +8012,7 @@ void World::language_tick(std::uint64_t now) {
             // and coin one word per atom — CausalClauses recombine these at
             // inscription time instead of minting a word per situation.
             if (p_akey != kNoProp) {
-                const std::vector<AtomRef> ats = decompose_key(d.key, verbs);
+                const std::vector<AtomRef> ats = decompose_key(d.key, get_verbs());
                 for (const AtomRef& at : ats) {
                     if (coined >= kMaxCoinagePerPass) break;
                     const std::string ahk =
@@ -6097,20 +8078,22 @@ void World::language_tick(std::uint64_t now) {
 
 void World::language_drift(Entity& e, std::int64_t pending, std::uint64_t /*now*/,
                            CausalEvent& ev) {
+    static thread_local SeqPidCache lp_c_;
+    SeqPid lpid(lp_c_, props);
     if (pending <= 0 || !e.alive) return;
-    const PropId p_lname = lang_prop_id(*this, "language_name");
-    const PropId p_dacc  = lang_prop_id(*this, "dialect_drift_accum");
-    const PropId p_drate = lang_prop_id(*this, "dialect_drift_rate");
-    const PropId p_diso  = lang_prop_id(*this, "dialect_drift_iso");
-    const PropId p_droll = lang_prop_id(*this, "dialect_drift_rolls");
-    const PropId p_dthr  = lang_prop_id(*this, "dialect_drift_threshold");
-    const PropId p_lang  = lang_prop_id(*this, "language_id");
-    const PropId p_ps    = lang_prop_id(*this, "phoneme_seed");
-    const PropId p_lvl   = lang_prop_id(*this, "erosion_level");
-    const PropId p_cktxt = lang_prop_id(*this, "concept_keys");
-    const PropId p_eacc  = lang_prop_id(*this, "erosion_accum");
-    const PropId p_dur   = lang_prop_id(*this, "inscription_durability");
-    const PropId p_gtxt  = lang_prop_id(*this, "glyph_text");
+    const PropId p_lname = lpid("language_name");
+    const PropId p_dacc  = lpid("dialect_drift_accum");
+    const PropId p_drate = lpid("dialect_drift_rate");
+    const PropId p_diso  = lpid("dialect_drift_iso");
+    const PropId p_droll = lpid("dialect_drift_rolls");
+    const PropId p_dthr  = lpid("dialect_drift_threshold");
+    const PropId p_lang  = lpid("language_id");
+    const PropId p_ps    = lpid("phoneme_seed");
+    const PropId p_lvl   = lpid("erosion_level");
+    const PropId p_cktxt = lpid("concept_keys");
+    const PropId p_eacc  = lpid("erosion_accum");
+    const PropId p_dur   = lpid("inscription_durability");
+    const PropId p_gtxt  = lpid("glyph_text");
 
     if (lang_is_lang_entity(e)) {
         if (p_lname == kNoProp || p_dacc == kNoProp || p_drate == kNoProp ||
@@ -6121,7 +8104,7 @@ void World::language_drift(Entity& e, std::int64_t pending, std::uint64_t /*now*
         // isolation: the community counts as isolated when NO member has a
         // fellow speaker inside communicate_range. Positions do not move
         // during metabolize, so the flag is constant across the window.
-        const PropId p_crange = lang_prop_id(*this, "communicate_range");
+        const PropId p_crange = lpid("communicate_range");
         const std::int64_t crange = p_crange != kNoProp
             ? prop_int(e, p_crange, 400) : 400;
         bool isolated = true;
@@ -6130,9 +8113,9 @@ void World::language_drift(Entity& e, std::int64_t pending, std::uint64_t /*now*
             for (const auto& ep : entities) {
                 const Entity& o = *ep;
                 if (!o.alive || o.id == e.id) continue;
-                if (o.kind_name == "language" || o.kind_name == "lexical_entry" ||
-                    o.kind_name == "semantic_concept" ||
-                    o.kind_name == "inscription") continue;
+                if (o.kind_name == SIMLAB_KIND("language") || o.kind_name == SIMLAB_KIND("lexical_entry") ||
+                    o.kind_name == SIMLAB_KIND("semantic_concept") ||
+                    o.kind_name == SIMLAB_KIND("inscription")) continue;
                 if (p_lang != kNoProp && prop_int(o, p_lang, 0) == lang)
                     members.push_back(o.id);
             }
@@ -6144,10 +8127,10 @@ void World::language_drift(Entity& e, std::int64_t pending, std::uint64_t /*now*
                     if (nid == mid) continue;
                     const Entity* ne = find(nid);
                     if (!ne || !ne->alive) continue;
-                    if (ne->kind_name == "language" ||
-                        ne->kind_name == "lexical_entry" ||
-                        ne->kind_name == "semantic_concept" ||
-                        ne->kind_name == "inscription") continue;
+                    if (ne->kind_name == SIMLAB_KIND("language") ||
+                        ne->kind_name == SIMLAB_KIND("lexical_entry") ||
+                        ne->kind_name == SIMLAB_KIND("semantic_concept") ||
+                        ne->kind_name == SIMLAB_KIND("inscription")) continue;
                     if (p_lang != kNoProp && prop_int(*ne, p_lang, 0) == lang) {
                         near = true; break;
                     }
@@ -6263,6 +8246,365 @@ void World::language_drift(Entity& e, std::int64_t pending, std::uint64_t /*now*
     }
 }
 
+
+void World::econ_drift(Entity& e, std::int64_t pending, std::uint64_t now,
+                       CausalEvent& ev) {
+    if (pending <= 0 || !e.alive) return;
+    const PropId p_poss  = SIMLAB_PID(props, "possessed_by");
+    const PropId p_ptick = SIMLAB_PID(props, "possession_ticks");
+    const PropId p_theft = SIMLAB_PID(props, "theft_flag");
+    const PropId p_ds    = SIMLAB_PID(props, "debt_status");
+    const PropId p_due   = SIMLAB_PID(props, "due_tick");
+    const PropId p_dv    = SIMLAB_PID(props, "debt_value");
+    const PropId p_db    = SIMLAB_PID(props, "debtor_id");
+    const PropId p_rep   = SIMLAB_PID(props, "trade_reputation");
+    auto setp = [&](Entity& ent, PropId p, std::int64_t v) {
+        if (p == kNoProp) return;
+        const Value* old = prop_of(ent, p);
+        StateChange ch;
+        ch.entity = ent.id; ch.prop = p; ch.had_before = old != nullptr;
+        ch.before = old ? *old : Value::integer(0);
+        ch.after = Value::integer(v);
+        ent.props.set(p, Value::integer(v));
+        ev.changes.push_back(ch);
+    };
+
+    // ---- debt_obligation overdue -> default --------------------------------
+    if (e.kind_name == SIMLAB_KIND("debt_obligation") && p_ds != kNoProp &&
+        p_due != kNoProp) {
+        const std::int64_t st = prop_int(e, p_ds, 0);
+        const std::int64_t due = prop_int(e, p_due, 0);
+        if (st == 0 && static_cast<std::int64_t>(now) > due) {
+            setp(e, p_ds, 2);
+            setp(e, p_dv, 0);
+            const std::int64_t debtor = p_db != kNoProp
+                ? prop_int(e, p_db, 0) : 0;
+            if (debtor != 0 && p_rep != kNoProp) {
+                if (Entity* de = find(static_cast<EntityId>(debtor))) {
+                    const std::int64_t rep = prop_int(*de, p_rep, 1000);
+                    // default: reputation collapses below the credit floor
+                    setp(*de, p_rep, std::max<std::int64_t>(0, rep - 650));
+                }
+            }
+            ev.participants.push_back(e.id);
+            ev.evidence += "debt defaulted; ";
+        }
+        return;   // obligations carry no possession state
+    }
+
+    // ---- possession bookkeeping --------------------------------------------
+    if (p_poss != kNoProp) {
+        const std::int64_t holder = prop_int(e, p_poss, 0);
+        if (holder != 0) {
+            if (p_ptick != kNoProp) {
+                const std::int64_t t0 = prop_int(e, p_ptick, 0);
+                setp(e, p_ptick, std::min<std::int64_t>(
+                    1000000000, t0 + pending));
+            }
+        }
+    }
+    // ---- theft exposure window ----------------------------------------------
+    if (p_theft != kNoProp) {
+        const std::int64_t flag = prop_int(e, p_theft, 0);
+        if (flag > 0 && p_poss != kNoProp) {
+            const std::int64_t holder = prop_int(e, p_poss, 0);
+            // exposure = any OTHER minded agent within sight of the item.
+            // Positions are constant across a metabolize window, so the
+            // witness set is identical ticked vs batched: evaluate ONCE
+            // against flag>0 (pre-decrement) to stay LOD-exact.
+            bool exposed = false;
+            if (holder != 0) {
+                const PropId sight = SIMLAB_PID(props, "sight_range");
+                for (const auto& [wid, wm] : minds_) {
+                    (void)wm;
+                    if (wid == static_cast<EntityId>(holder)) continue;
+                    const Entity* we = find(wid);
+                    if (!we || !we->alive) continue;
+                    const std::int64_t range = sight != kNoProp
+                        ? prop_int(*we, sight, 0) : 0;
+                    if (range > 0 &&
+                        dist2(we->pos, e.pos) <= range * range) {
+                        exposed = true; break;
+                    }
+                }
+            }
+            if (exposed) {
+                // caught holding the hot item: reputation hit, flag spent
+                setp(e, p_theft, 0);
+                if (holder != 0 && p_rep != kNoProp) {
+                    if (Entity* he = find(static_cast<EntityId>(holder))) {
+                        const std::int64_t rep = prop_int(*he, p_rep, 1000);
+                        setp(*he, p_rep,
+                             std::max<std::int64_t>(0, rep - 200));
+                    }
+                }
+                ev.evidence += "theft exposed; ";
+            } else {
+                setp(e, p_theft, std::max<std::int64_t>(0, flag - pending));
+            }
+        }
+    }
+}
+
+
+// ---- Phase 12.3: political cadence ------------------------------------------
+// One accumulator-exact pass per advance, same contract as decay_minds:
+// fires = floor((accum+n)/200) is identical for dt=1 xN and dt=N; every
+// condition read (defer beliefs, public_pool, last_relief_tick,
+// perceived_abundance beliefs, legitimacy) is interact-stable, so the
+// per-fire deltas compose linearly and the final state matches exactly.
+void World::political_drift(std::int64_t n) {
+    if (n <= 0) return;
+    constexpr std::int64_t kPeriod = 200;
+    const std::uint64_t now = clock_.tick();
+    CausalEvent ev;
+    ev.tick = now;
+    ev.action = "political_drift";
+    bool ledgered = false;
+    const PropId p_leg = SIMLAB_PID(props, "social_legitimacy");
+    for (auto& [eid, mind] : minds_) {
+        Entity* e = find(eid);
+        if (!e || !e->alive) continue;
+        mind.political_accum += n;
+        std::int64_t fires = mind.political_accum / kPeriod;
+        const std::int64_t rem = mind.political_accum % kPeriod;
+        mind.political_accum = rem;
+        // Per-fire loop, NOT fires*delta batching: the revolt threshold is
+        // nonlinear, so each period must be replayed in order — identical
+        // to what dt=1 xN produces across separate decay_minds calls. Each
+        // fire is evaluated at ITS historical tick so time-gated conditions
+        // (relief freshness) match the ticked replay exactly.
+        while (fires-- > 0) {
+            const std::int64_t ftick = std::max<std::int64_t>(0,
+                static_cast<std::int64_t>(now) - rem -
+                fires * kPeriod);
+            // (b) deference network refresh
+            pol_update_defer(*this, eid);
+
+            // current allegiance target (top-confidence defer_to belief)
+            EntityId tyr = kNoEntity;
+            std::int64_t best_conf = 0;
+            for (const auto& [k, b] : mind.beliefs) {
+                if (k.rfind("defer_to:", 0) != 0 ||
+                    b.confidence <= best_conf) continue;
+                try {
+                    tyr = static_cast<EntityId>(std::stoull(k.substr(9)));
+                    best_conf = b.confidence;
+                } catch (...) {}
+            }
+            Belief& g = mind.belief("grievance");
+            std::int64_t delta = -2;                // slow natural cooling
+            if (tyr != kNoEntity) {
+                const Entity* te = find(tyr);
+                const std::int64_t pool = te
+                    ? pol_prop(*this, *te, "public_pool", 0) : 0;
+                const std::int64_t relief = te
+                    ? pol_prop(*this, *te, "last_relief_tick", 0) : 0;
+                bool scarce = false;
+                for (const auto& [bk, bv] : mind.beliefs)
+                    if (bk.rfind("pa:", 0) == 0 &&
+                        bv.confidence < 300) { scarce = true; break; }
+                if (pool > 500 && scarce && ftick > relief + 1000)
+                    delta += 60;  // hoarded tribute while pots run thin
+                else if (pool > 0 && relief > 0 && ftick <= relief + 1000)
+                    delta -= 80;  // fresh relief cools resentment fast
+            }
+            g.confidence = std::clamp<std::int64_t>(
+                g.confidence + delta, 0, 1000);
+            g.last_tick = static_cast<std::uint64_t>(ftick);
+
+            // (d) revolt: grievance past threshold withdraws allegiance and
+            // bleeds the tyrant's legitimacy — ledgered once per call.
+            if (g.confidence >= 700) {
+                std::vector<std::string> stale;
+                for (const auto& [k, b] : mind.beliefs)
+                    if (k.rfind("defer_to:", 0) == 0)
+                        stale.push_back(k);
+                for (const auto& k : stale) mind.beliefs.erase(k);
+                g.confidence = 400;                  // hysteresis band
+                if (tyr != kNoEntity && p_leg != kNoProp) {
+                    if (Entity* te = find(tyr)) {
+                        const std::int64_t leg =
+                            prop_int(*te, p_leg, 500);
+                        const Value* old = prop_of(*te, p_leg);
+                        StateChange ch;
+                        ch.entity = te->id; ch.prop = p_leg;
+                        ch.had_before = old != nullptr;
+                        ch.before = old ? *old : Value::integer(500);
+                        ch.after = Value::integer(std::max<
+                            std::int64_t>(0, leg - 50));
+                        te->props.set(p_leg, ch.after);
+                        ev.changes.push_back(ch);
+                        ev.participants.push_back(tyr);
+                        ledgered = true;
+                    }
+                }
+            }
+        }
+    }
+    if (ledgered) {
+        ev.evidence = "deference network & grievance drift; ";
+        ledger.append(std::move(ev));
+    }
+}
+
+// Phase 12.5 mythogenesis: a mind that lived through an unexplained shock —
+// a discovery record that was tested but never Verified, carrying strong
+// emotional charge of EITHER sign (trauma < 0: plague, collapse; salvation
+// > 0: a cure nobody can explain) — and whose agency_attribution_bias is
+// high begins reading WILL into the causal key. Conviction grows per period
+// by (agency-300)/2 scaled by abstraction_gain; the first crossing of 600
+// crystallizes ONE shared semantic_concept per key with a seed-derived
+// agent name, a derived appeasement act and a valence ("curse" for trauma,
+// "blessing" for salvation) — nothing named in code.
+//
+// The same period runs oral attrition: a `lex:` familiarity not rehearsed
+// (spoken, heard or chanted) for kLexStale ticks fades by kLexFade per
+// period — but a word that crystallized into a proverb/epic (oral_genre set
+// on the ENTRY, World Truth) fades only kLexFadeOral: meter resists oblivion.
+// Per-mind accumulator, per-fire evaluation at each fire's historical tick
+// — identical contract to political_drift, so dt=1xN == dt=N exactly.
+void World::myth_drift(std::int64_t n) {
+    if (n <= 0) return;
+    constexpr std::int64_t kPeriod = 100;
+    constexpr std::int64_t kLexStale = 5000;
+    constexpr std::int64_t kLexFade = 10, kLexFadeOral = 1;
+    const std::uint64_t now = clock_.tick();
+    static thread_local SeqPidCache pidn_c_;
+    SeqPid pidn(pidn_c_, props);
+    const PropId p_skey  = pidn("sacred_key");
+    const PropId p_sagent= pidn("sacred_agent");
+    const PropId p_appe  = pidn("appeasement_action");
+    const PropId p_val   = pidn("sacred_valence");
+    const PropId p_ckey  = pidn("concept_key");
+    const PropId p_chron = pidn("chronicle");
+    const PropId p_cause = pidn("cause_key");
+    const PropId p_abias = pidn("agency_attribution_bias");
+    const PropId p_genre = pidn("oral_genre");
+    if (p_skey == kNoProp || p_ckey == kNoProp) return;
+
+    // cheap precheck: advance every accumulator; only minds with a period
+    // boundary in this call do any work (no O(entities) scan otherwise).
+    std::vector<std::pair<EntityId, std::int64_t>> due;   // (mind, fires)
+    for (auto& [eid, mind] : minds_) {
+        const Entity* le = find(eid);
+        if (!le || !le->alive) continue;          // the dead dream no myths
+        mind.myth_accum += n;
+        const std::int64_t fires = mind.myth_accum / kPeriod;
+        mind.myth_accum %= kPeriod;
+        if (fires > 0) due.emplace_back(eid, fires);
+    }
+    if (due.empty()) return;
+
+    // existing sacred concepts by causal key — one World-Truth concept per myth
+    std::map<std::string, EntityId> sacred_seen;
+    for (const auto& ep : entities) {
+        const Entity& e = *ep;
+        if (!e.alive) continue;
+        const Value* sk = prop_of(e, p_skey);
+        if (sk && sk->type == ValType::Text && !sk->s.empty())
+            sacred_seen.emplace(sk->s, e.id);
+    }
+    // is a lexical entry an oral classic? (memoized per call — World Truth)
+    std::map<EntityId, bool> oral;
+    auto is_oral = [&](EntityId le) {
+        const auto it = oral.find(le);
+        if (it != oral.end()) return it->second;
+        bool o = false;
+        if (p_genre != kNoProp)
+            if (const Entity* ee = find(le)) {
+                const Value* gv = prop_of(*ee, p_genre);
+                o = gv && gv->type == ValType::Text && !gv->s.empty();
+            }
+        oral.emplace(le, o);
+        return o;
+    };
+
+    CausalEvent ev;
+    ev.tick = now;
+    ev.action = "myth_drift";
+    ev.applied_laws.push_back(8);                 // social.interaction family
+    bool ledgered = false;
+    for (const auto& [eid, fires0] : due) {
+        AgentMind& mind = minds_[eid];
+        Entity* e = find(eid);
+        if (!e || !e->alive) continue;
+        const std::int64_t rem = mind.myth_accum;
+        const std::int64_t agency = p_abias != kNoProp
+            ? prop_int(*e, p_abias, 500) : 500;
+        const MindParams mp = mind_params(*this, *e);
+        std::int64_t fires = fires0;
+        while (fires-- > 0) {
+            const std::int64_t ftick = std::max<std::int64_t>(0,
+                static_cast<std::int64_t>(now) - rem - fires * kPeriod);
+            // ---- oral attrition (every mind, every period) ----------------
+            for (auto& [bk, b] : mind.beliefs) {
+                if (bk.rfind("lex:", 0) != 0 || b.confidence <= 0) continue;
+                if (ftick - static_cast<std::int64_t>(b.last_tick) < kLexStale)
+                    continue;
+                EntityId le = kNoEntity;
+                try { le = static_cast<EntityId>(std::stoull(bk.substr(4))); }
+                catch (...) { continue; }
+                b.confidence = std::max<std::int64_t>(0,
+                    b.confidence - (is_oral(le) ? kLexFadeOral : kLexFade));
+            }
+            // ---- mythogenesis (only minds that read will into events) -----
+            if (agency < 400) continue;      // materialist minds need no myth
+            const std::int64_t gain = std::max<std::int64_t>(0,
+                (agency - 300) / 2 * mp.abstraction_gain / 1000);
+            if (gain <= 0) continue;
+            for (const auto& [dkey, d] : mind.discoveries) {
+                if (d.status == DiscoveryStatus::Verified ||
+                    d.status == DiscoveryStatus::Open) continue;
+                if (d.trials == 0 && d.evidence_for + d.evidence_against == 0)
+                    continue;
+                const std::int64_t charge = d.engram.emotional_charge;
+                if ((charge < 0 ? -charge : charge) < mp.trauma_charge) continue;
+                Belief& sb = mind.belief("sacred:" + d.key);
+                if (sb.confidence >= 1000) continue;
+                const std::int64_t before = sb.confidence;
+                sb.confidence = std::min<std::int64_t>(1000, sb.confidence + gain);
+                sb.status = BeliefStatus::Observed;
+                sb.last_tick = static_cast<std::uint64_t>(ftick);
+                if (before >= 600 || sb.confidence < 600) continue;
+                if (sacred_seen.count(d.key)) continue;
+                // crystallize: one shared concept per causal key
+                const std::uint32_t hseed = static_cast<std::uint32_t>(
+                    lang_seed(world_seed, "agent|" + d.key));
+                const std::string agent = render_seed(hseed, 2, world_seed);
+                std::string appease = "heat";
+                if (mind.known_actions.count("share") &&
+                    !mind.known_actions.count("heat"))
+                    appease = "share";
+                const std::string valence = charge < 0 ? "curse" : "blessing";
+                PropertyBag pb;
+                pb.set(p_ckey, Value::text("sacred|" + d.key));
+                pb.set(p_skey, Value::text(d.key));
+                if (p_sagent != kNoProp) pb.set(p_sagent, Value::text(agent));
+                if (p_appe   != kNoProp) pb.set(p_appe, Value::text(appease));
+                if (p_val    != kNoProp) pb.set(p_val, Value::text(valence));
+                if (p_chron  != kNoProp) pb.set(p_chron,
+                    Value::text(d.claim + " — " + valence + " of " + agent));
+                if (p_cause  != kNoProp) pb.set(p_cause, Value::text(d.key));
+                const EntityId cid = create_entity(
+                    "semantic_concept", kNoMaterial, e->pos, pb);
+                if (cid != kNoEntity) {
+                    sacred_seen.emplace(d.key, cid);
+                    ev.spawned.push_back(cid);
+                    ev.participants.push_back(eid);
+                    ev.evidence += "sacred concept " + d.key + " agent=" +
+                        agent + " valence=" + valence + "; ";
+                    ledgered = true;
+                }
+            }
+        }
+    }
+    if (ledgered) {
+        const EventId id = ledger.append(std::move(ev));
+        if (const CausalEvent* ce = ledger.find(id)) note_touched(*ce);
+    }
+}
+
 std::string World::export_lexicon_codex() const {
     const PropId p_ckey  = lang_prop_id(*this, "concept_key");
     const PropId p_lang  = lang_prop_id(*this, "language_id");
@@ -6347,6 +8689,19 @@ std::string World::export_lexicon_codex() const {
               << " chronicle=" << chron << "\n";
         }
     }
+    // Phase 19 indigenous mathematics: each tongue's numeral base, glyph
+    // style and a worked sample so the player can decode carved M/P/Q lines.
+    for (std::int64_t lg : langs) {
+        const std::int64_t base = math_base_of(lg, world_seed);
+        static const char* kStyle[] = {"tally", "dot-bar", "bar", "script"};
+        std::uint64_t h = static_cast<std::uint64_t>(lg) * 0xC2B2AE3D27D4EB4Full
+                       ^ world_seed * 0x165667B19E3779F9ull;
+        h ^= h >> 29; h *= 0x94D049BB133111EBull; h ^= h >> 32;
+        o << "MATH lang " << lg << " base " << base
+          << " style " << kStyle[h % 4]
+          << " sample8=" << math_render(lg, 8, world_seed)
+          << " sample13=" << math_render(lg, 13, world_seed) << "\n";
+    }
     // semantic atoms: the atomic meanings words name (compositional layer)
     for (const auto& ep : entities) {
         const Entity& e = *ep;
@@ -6387,7 +8742,1202 @@ std::string World::export_lexicon_codex() const {
           << " clause=" << (cl && cl->type == ValType::Text ? cl->s : "")
           << "\n";
     }
+    // Phase 12.5 oral literature: words that survived transmission with
+    // meter crystallize into proverbs/epics — exported under EPIC / PROVERB
+    // with the verse itself (raw_phonemes: every sibling entry of the same
+    // concept+tongue rendered in order), the historical chronicle it carries
+    // (chronicle_english), its cadence/transmissions and how far it has been
+    // MYTHOLOGIZED (myth: strongest `sacred:<concept>` conviction any mind
+    // holds, permille — 0 = remembered history, 1000 = revealed scripture).
+    {
+        const PropId p_genre = lang_prop_id(*this, "oral_genre");
+        const PropId p_tcount = lang_prop_id(*this, "transmission_count");
+        const PropId p_cad   = lang_prop_id(*this, "poetic_cadence");
+        const PropId p_ps2   = lang_prop_id(*this, "phoneme_seed");
+        if (p_genre != kNoProp) {
+            for (const auto& ep : entities) {
+                const Entity& e = *ep;
+                if (!e.alive || !lang_is_entry(e)) continue;
+                const Value* gv = prop_of(e, p_genre);
+                if (!gv || gv->type != ValType::Text || gv->s.empty())
+                    continue;
+                const Value* tv = p_tcount != kNoProp
+                    ? prop_of(e, p_tcount) : nullptr;
+                const Value* cv = p_cad != kNoProp
+                    ? prop_of(e, p_cad) : nullptr;
+                const Value* ck = prop_of(e, p_ckey);
+                const std::string cks =
+                    ck && ck->type == ValType::Text ? ck->s : "";
+                const Value* lv = p_lang != kNoProp ? prop_of(e, p_lang) : nullptr;
+                const std::int64_t lg =
+                    lv && lv->type == ValType::Integer ? lv->i : 0;
+                // the verse: this entry + its siblings (same concept+tongue)
+                std::string verse;
+                for (const auto& sp : entities) {
+                    const Entity& s2 = *sp;
+                    if (!s2.alive || !lang_is_entry(s2)) continue;
+                    const Value* k2 = prop_of(s2, p_ckey);
+                    const Value* l2 = p_lang != kNoProp ? prop_of(s2, p_lang) : nullptr;
+                    if (!k2 || k2->type != ValType::Text || k2->s != cks) continue;
+                    if ((l2 && l2->type == ValType::Integer ? l2->i : 0) != lg) continue;
+                    const Value* pv = p_ps2 != kNoProp ? prop_of(s2, p_ps2) : nullptr;
+                    const std::uint32_t ps = pv && pv->type == ValType::Integer
+                        ? static_cast<std::uint32_t>(pv->i) : 0;
+                    if (!verse.empty()) verse.push_back(' ');
+                    verse += render_seed(ps, 2, world_seed);
+                }
+                std::int64_t myth = 0;
+                for (const auto& [mid, mm] : minds_) {
+                    (void)mid;
+                    for (const std::string& k : {std::string("sacred:") + cks}) {
+                        const Belief* b = mm.find_belief(k);
+                        if (b) myth = std::max(myth, b->confidence);
+                    }
+                }
+                const auto ci = chronicles.find(cks);
+                std::string tag = gv->s;
+                for (char& c : tag) c = static_cast<char>(std::toupper(
+                    static_cast<unsigned char>(c)));
+                o << tag << " entry " << e.id
+                  << " concept=" << cks
+                  << " raw_phonemes=" << verse
+                  << " cadence=" << (cv && cv->type == ValType::Integer
+                                     ? cv->i : 0)
+                  << " transmissions=" << (tv && tv->type == ValType::Integer
+                                           ? tv->i : 0)
+                  << " myth=" << myth
+                  << " chronicle_english=" << (ci != chronicles.end()
+                                              ? ci->second : "")
+                  << "\n";
+            }
+        }
+    }
     return o.str();
 }
 
+// ---- Phase 12.4: architecture drift ----------------------------------------
+// Enclosure weathering is accumulator-exact: decay_accum += pending *
+// (1000 - weather_resistance) in permille-ticks; every 64000 worth fires
+// one integrity hit. Linear in `pending`, so dt=1 xN and dt=N agree.
+// Collapse is causal: debris spawns + occupant impact inside the same
+// metabolize event, then the entity dies (integrity 0 reap rule).
+void World::terrain_wear_decay(std::int64_t n) {
+    if (n <= 0 || wear_cells_.empty() || terrain.traffic_wear.empty())
+        return;
+    constexpr std::int64_t kFade = 1;    // wear units lost per tick
+    for (auto it = wear_cells_.begin(); it != wear_cells_.end();) {
+        const std::uint64_t key = *it;
+        const int gx = static_cast<std::int32_t>(key >> 32);
+        const int gy = static_cast<std::int32_t>(key & 0xFFFFFFFFull);
+        int lx = 0, ly = 0;
+        if (!terrain.local_cell(gx, gy, lx, ly)) {
+            it = wear_cells_.erase(it); continue;
+        }
+        const std::size_t ci =
+            static_cast<std::size_t>(ly) * terrain.w + lx;
+        const std::int64_t w =
+            static_cast<std::int64_t>(terrain.traffic_wear[ci]) - n * kFade;
+        if (w <= 0) {
+            terrain.traffic_wear[ci] = 0;
+            it = wear_cells_.erase(it);
+        } else {
+            terrain.traffic_wear[ci] = static_cast<std::int32_t>(w);
+            ++it;
+        }
+    }
+}
+
+// ---- emergent material physics ---------------------------------------------
+// Soot: fires, smelts and blasts write terrain.pollution (permille 0..1000)
+// through add_pollution; dirty cells fade linearly — same no-memory contract
+// as traffic_wear, so dt=1 xN == dt=N.
+void World::add_pollution(Vec2 p, std::int64_t delta) {
+    if (delta == 0 || terrain.pollution.empty() || !terrain.contains(p))
+        return;
+    terrain.add_pollution(p, static_cast<std::int32_t>(
+        std::clamp<std::int64_t>(delta, -1000, 1000)));
+    if (!terrain.cell) return;
+    const int gx = TerrainGrid::cell_of(p.x, terrain.cell);
+    const int gy = TerrainGrid::cell_of(p.y, terrain.cell);
+    pollution_cells_.insert((static_cast<std::uint64_t>(
+        static_cast<std::uint32_t>(gx)) << 32) |
+        static_cast<std::uint32_t>(gy));
+}
+
+void World::pollution_decay(std::int64_t n) {
+    if (n <= 0 || pollution_cells_.empty() || terrain.pollution.empty())
+        return;
+    constexpr std::int64_t kFade = 1;    // pollution units lost per tick
+    for (auto it = pollution_cells_.begin(); it != pollution_cells_.end();) {
+        const std::uint64_t key = *it;
+        const int gx = static_cast<std::int32_t>(key >> 32);
+        const int gy = static_cast<std::int32_t>(key & 0xFFFFFFFFull);
+        int lx = 0, ly = 0;
+        if (!terrain.local_cell(gx, gy, lx, ly)) {
+            it = pollution_cells_.erase(it); continue;
+        }
+        const std::size_t ci =
+            static_cast<std::size_t>(ly) * terrain.w + lx;
+        const std::int64_t v =
+            static_cast<std::int64_t>(terrain.pollution[ci]) - n * kFade;
+        if (v <= 0) {
+            terrain.pollution[ci] = 0;
+            it = pollution_cells_.erase(it);
+        } else {
+            terrain.pollution[ci] = static_cast<std::int32_t>(v);
+            ++it;
+        }
+    }
+}
+
+// ---- structural engineering / conduction (save v28) -----------------------
+// Per-cell derived fields (terrain.support_strength / overburden_load /
+// conductivity) are refreshed lazily over dirty cells only — never a
+// full-map scan per tick. Dirty maps store the tick each cell was marked
+// so batched advance_ticks(n) resolves collapses and conduction at the
+// same historical sub-tick a dt=1 xN replay would.
+static std::uint64_t field_key(int gx, int gy) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(gx)) << 32) |
+           static_cast<std::uint32_t>(gy);
+}
+
+// An entity contributes to cell fields when its material is structurally
+// significant (hardness >= 600: rock/ore/metal) or very conductive
+// (> 200), or it is collapse debris / a roofed enclosure.
+bool World::entity_structural_relevance(const Entity& e) const {
+    if (!e.alive) return false;
+    if (e.kind_name == SIMLAB_KIND("rubble") ||
+        e.kind_name == SIMLAB_KIND("enclosure")) return true;
+    if (e.material == kNoMaterial) return false;
+    const MaterialDef* md = materials.find(e.material);
+    if (!md) return false;
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
+    const PropId p_hard = pid("hardness"), p_cond = pid("conductivity");
+    auto mp = [&](PropId p, std::int64_t dflt) -> std::int64_t {
+        const auto it = p != kNoProp ? md->props.find(p) : md->props.end();
+        return (it != md->props.end() &&
+                it->second.type == ValType::Integer) ? it->second.i : dflt;
+    };
+    return mp(p_hard, 0) >= 600 || mp(p_cond, 0) > 200;
+}
+
+void World::mark_structural_tick(Vec2 p, int radius_cells, std::uint32_t tick) {
+    if (terrain.empty() || terrain.cell <= 0 || !terrain.contains(p)) return;
+    const int cgx = TerrainGrid::cell_of(p.x, terrain.cell);
+    const int cgy = TerrainGrid::cell_of(p.y, terrain.cell);
+    for (int dy = -radius_cells; dy <= radius_cells; ++dy)
+        for (int dx = -radius_cells; dx <= radius_cells; ++dx) {
+            const std::uint64_t k = field_key(cgx + dx, cgy + dy);
+            auto [it, ins] = structural_dirty_.try_emplace(k, tick);
+            if (!ins && tick < it->second) it->second = tick;
+        }
+}
+void World::mark_structural(Vec2 p, int radius_cells) {
+    mark_structural_tick(p, radius_cells,
+                         static_cast<std::uint32_t>(clock_.tick()));
+}
+void World::mark_conductive_tick(Vec2 p, int radius_cells, std::uint32_t tick) {
+    if (terrain.empty() || terrain.cell <= 0 || !terrain.contains(p)) return;
+    const int cgx = TerrainGrid::cell_of(p.x, terrain.cell);
+    const int cgy = TerrainGrid::cell_of(p.y, terrain.cell);
+    for (int dy = -radius_cells; dy <= radius_cells; ++dy)
+        for (int dx = -radius_cells; dx <= radius_cells; ++dx) {
+            const std::uint64_t k = field_key(cgx + dx, cgy + dy);
+            auto [it, ins] = conductive_dirty_.try_emplace(k, tick);
+            if (!ins && tick < it->second) it->second = tick;
+        }
+}
+void World::mark_conductive(Vec2 p, int radius_cells) {
+    mark_conductive_tick(p, radius_cells,
+                         static_cast<std::uint32_t>(clock_.tick()));
+}
+
+// Enclosure footprints define which cells carry roof overburden. Rebuilt
+// only when an enclosure spawned/moved/died (cover_dirty_).
+void World::rebuild_cover_cells() {
+    cover_cells_.clear();
+    if (terrain.empty() || terrain.cell <= 0) { cover_dirty_ = false; return; }
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
+    const PropId p_rad = pid("footprint_radius");
+    if (p_rad == kNoProp) { cover_dirty_ = false; return; }
+    for (const EntityId eid : entities_of_kind(SIMLAB_KIND("enclosure"))) {
+        const Entity* e = find(eid);
+        if (!e || !e->alive) continue;
+        const std::int64_t r = prop_int(*e, p_rad, 0);
+        if (r <= 0) continue;
+        const int cgx = TerrainGrid::cell_of(e->pos.x, terrain.cell);
+        const int cgy = TerrainGrid::cell_of(e->pos.y, terrain.cell);
+        const int rc = static_cast<int>(r / terrain.cell) + 1;
+        for (int dy = -rc; dy <= rc; ++dy)
+            for (int dx = -rc; dx <= rc; ++dx) {
+                const Vec2 cp = terrain.cell_center(cgx + dx, cgy + dy);
+                const std::int64_t ddx = cp.x - e->pos.x;
+                const std::int64_t ddy = cp.y - e->pos.y;
+                if (ddx * ddx + ddy * ddy <= r * r)
+                    cover_cells_.insert(field_key(cgx + dx, cgy + dy));
+            }
+    }
+    cover_dirty_ = false;
+}
+
+// Recompute the three derived fields of one global cell from live entity
+// truth. Marks neighbours when a field actually changed so dependent
+// cells re-evaluate (support propagates Chebyshev-3, conduction re-diffuses).
+void World::refresh_one_cell(int gx, int gy) {
+    if (terrain.support_strength.size() != terrain.elevation.size()) return;
+    int lx = 0, ly = 0;
+    if (!terrain.local_cell(gx, gy, lx, ly)) return;
+    const std::size_t ci = static_cast<std::size_t>(ly) * terrain.w + lx;
+    const Vec2 center = terrain.cell_center(gx, gy);
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
+    const PropId p_hard = pid("hardness"), p_dens = pid("density"),
+                 p_cond = pid("conductivity"), p_integ = pid("integrity");
+    std::int64_t sup = 0, cond = 0;
+    spatial.for_each_within(center, terrain.cell * 2, [&](EntityId id) {
+        Entity* e = find(id);
+        if (!e || !e->alive || !terrain.contains(e->pos)) return;
+        if (terrain.index(e->pos) != ci) return;
+        // a blast-shattered body (integrity 0) no longer carries load
+        if (const Value* iv = p_integ != kNoProp
+                ? e->props.get(p_integ) : nullptr;
+            iv && (iv->type == ValType::Integer ||
+                   iv->type == ValType::Fixed) && iv->i <= 0)
+            return;
+        if (e->kind_name == SIMLAB_KIND("rubble")) {
+            sup = std::max<std::int64_t>(sup, 350);
+            return;                      // loose debris: fixed support, no conduction
+        }
+        if (e->material == kNoMaterial) return;
+        const MaterialDef* md = materials.find(e->material);
+        if (!md) return;
+        auto mp = [&](PropId p, std::int64_t dflt) -> std::int64_t {
+            const auto it = p != kNoProp ? md->props.find(p) : md->props.end();
+            return (it != md->props.end() &&
+                    (it->second.type == ValType::Integer ||
+                     it->second.type == ValType::Fixed)) ? it->second.i : dflt;
+        };
+        const std::int64_t hard = mp(p_hard, 0);
+        if (hard >= 600) {
+            const std::int64_t cand = std::clamp<std::int64_t>(
+                (hard * 3 + mp(p_dens, 0) / 2000) >> 2, 100, 1000);
+            sup = std::max(sup, cand);
+        }
+        const std::int64_t mc = mp(p_cond, 0);
+        if (mc > 200) cond = std::max(cond, std::min<std::int64_t>(mc, 1000));
+    });
+    const std::int64_t ob = cover_cells_.count(field_key(gx, gy)) ? 240 : 0;
+    const std::uint64_t key = field_key(gx, gy);
+    const std::uint32_t now =
+        static_cast<std::uint32_t>(clock_.tick());
+    bool changed = false;
+    if (terrain.support_strength[ci] != sup) {
+        terrain.support_strength[ci] = static_cast<std::int32_t>(sup);
+        changed = true;
+        // neighbours within Chebyshev-3 sum this cell's support
+        mark_structural_tick(center, 3, now);
+    }
+    if (terrain.overburden_load[ci] != ob) {
+        terrain.overburden_load[ci] = static_cast<std::int32_t>(ob);
+        changed = true;
+    }
+    if (terrain.conductivity[ci] != cond) {
+        terrain.conductivity[ci] = static_cast<std::int32_t>(cond);
+        changed = true;
+        mark_conductive_tick(center, 0, now);
+    }
+    if (changed) {
+        if (sup > 0 || ob > 0 || cond > 0) field_cells_.insert(key);
+        else field_cells_.erase(key);
+    }
+}
+
+// One-time seed: cells containing relevant entities (and enclosure
+// footprints) join the refresh set so pre-existing world state is picked
+// up without a full-map scan on every advance.
+void World::refresh_field_cells() {
+    if (terrain.empty() || terrain.cell <= 0 ||
+        terrain.support_strength.size() != terrain.elevation.size()) return;
+    // enclosure coverage also changes on death (no spawn/move hook fires):
+    // a cheap signature over alive enclosures triggers a rebuild.
+    {
+        static thread_local SeqPidCache pid_c_;
+        SeqPid pid(pid_c_, props);
+        const PropId p_rad = pid("footprint_radius");
+        std::int64_t csig = 0;
+        for (const EntityId eid :
+             entities_of_kind(SIMLAB_KIND("enclosure"))) {
+            const Entity* e = find(eid);
+            if (!e || !e->alive) continue;
+            csig += static_cast<std::int64_t>(eid) * 31 + e->pos.x +
+                    e->pos.y * 7 +
+                    (p_rad != kNoProp ? prop_int(*e, p_rad, 0) : 0);
+        }
+        if (csig != cover_sig_) { cover_sig_ = csig; cover_dirty_ = true; }
+    }
+    if (cover_dirty_) rebuild_cover_cells();
+    if (!field_seeded_) {
+        field_seeded_ = true;
+        for (const auto& ep : entities) {
+            const Entity& e = *ep;
+            if (!e.alive || !terrain.contains(e.pos)) continue;
+            if (!entity_structural_relevance(e)) continue;
+            const int cgx = TerrainGrid::cell_of(e.pos.x, terrain.cell);
+            const int cgy = TerrainGrid::cell_of(e.pos.y, terrain.cell);
+            const std::uint64_t k = field_key(cgx, cgy);
+            structural_dirty_.try_emplace(k,
+                static_cast<std::uint32_t>(clock_.tick()));
+            conductive_dirty_.try_emplace(k,
+                static_cast<std::uint32_t>(clock_.tick()));
+            if (e.kind_name == SIMLAB_KIND("enclosure")) {
+                static thread_local SeqPidCache pid_c_;
+                SeqPid pid(pid_c_, props);
+                const PropId p_rad = pid("footprint_radius");
+                const std::int64_t r =
+                    p_rad != kNoProp ? prop_int(e, p_rad, 0) : 0;
+                if (r > 0) {
+                    const int rc =
+                        static_cast<int>(r / terrain.cell) + 1;
+                    for (int dy = -rc; dy <= rc; ++dy)
+                        for (int dx = -rc; dx <= rc; ++dx)
+                            structural_dirty_.try_emplace(
+                                field_key(cgx + dx, cgy + dy),
+                                static_cast<std::uint32_t>(clock_.tick()));
+                }
+            }
+        }
+        // enclosure-covered cells need overburden even with no entity on them
+        for (const std::uint64_t k : cover_cells_)
+            structural_dirty_.try_emplace(k,
+                static_cast<std::uint32_t>(clock_.tick()));
+    }
+    // refresh candidates: dirty cells + cells with live non-zero fields
+    // (catches deaths/moves that cleared a pillar without an explicit mark)
+    std::set<std::uint64_t> todo = field_cells_;
+    for (const auto& [k, t] : structural_dirty_) todo.insert(k);
+    for (const auto& [k, t] : conductive_dirty_) todo.insert(k);
+    for (const std::uint64_t k : todo) {
+        const int gx = static_cast<std::int32_t>(k >> 32);
+        const int gy = static_cast<std::int32_t>(k & 0xFFFFFFFFull);
+        refresh_one_cell(gx, gy);
+    }
+}
+
+// Cave-in evaluation for one roofed open cell: sum delivered support from
+// load-bearing cells within Chebyshev distance 3; collapse when the total
+// falls below overburden_load. Rubble spawned by a collapse re-supports
+// the cell (support_strength 350) so each cell collapses at most once.
+void World::eval_collapse_cell(int gx, int gy, std::uint64_t tick) {
+    int lx = 0, ly = 0;
+    if (!terrain.local_cell(gx, gy, lx, ly)) return;
+    const std::size_t ci = static_cast<std::size_t>(ly) * terrain.w + lx;
+    const std::int64_t ob = terrain.overburden_load[ci];
+    if (ob <= 0 || terrain.support_strength[ci] > 0) return;
+    std::int64_t total = 0;
+    int best_gx = 0, best_gy = 0;
+    std::int64_t best_del = 0;
+    for (int dy = -3; dy <= 3; ++dy)
+        for (int dx = -3; dx <= 3; ++dx) {
+            const int d = std::max(std::abs(dx), std::abs(dy));
+            if (d < 1) continue;
+            int nlx = 0, nly = 0;
+            if (!terrain.local_cell(gx + dx, gy + dy, nlx, nly)) continue;
+            const std::size_t nci =
+                static_cast<std::size_t>(nly) * terrain.w + nlx;
+            const std::int64_t ss = terrain.support_strength[nci];
+            if (ss <= 0) continue;
+            const std::int64_t del = ss >> (d - 1);
+            total += del;
+            if (del > best_del) { best_del = del; best_gx = gx + dx;
+                                  best_gy = gy + dy; }
+        }
+    total = std::min<std::int64_t>(total, 1000);
+    if (total >= ob) return;                     // sufficiently supported
+
+    // ---- collapse: crush occupants, drop rubble, emit catastrophe ---------
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
+    const PropId p_integ = pid("integrity"), p_fat = pid("fatigue");
+    const Vec2 center = terrain.cell_center(gx, gy);
+    const std::int64_t crush = (ob - total) * 2;
+    CausalEvent ev;
+    ev.tick = tick;
+    ev.action = "cave_in";
+    std::int64_t crushed = 0;
+    spatial.for_each_within(center, terrain.cell, [&](EntityId id) {
+        Entity* e = find(id);
+        if (!e || !e->alive || !terrain.contains(e->pos) ||
+            terrain.index(e->pos) != ci) return;
+        ++crushed;
+        ev.participants.push_back(id);
+        if (p_integ != kNoProp) {
+            const std::int64_t vi = prop_int(*e, p_integ, 500);
+            const std::int64_t vn = std::max<std::int64_t>(0, vi - crush);
+            if (vn != vi) {
+                StateChange ch;
+                ch.entity = id; ch.prop = p_integ; ch.had_before = true;
+                ch.before = Value::integer(vi);
+                ch.after = Value::integer(vn);
+                e->props.set(p_integ, ch.after);
+                ev.changes.push_back(ch);
+            }
+        }
+        if (p_fat != kNoProp) {
+            const std::int64_t vf = prop_int(*e, p_fat, 0);
+            const std::int64_t nf = std::min<std::int64_t>(1000, vf + 150);
+            if (nf != vf) {
+                StateChange ch;
+                ch.entity = id; ch.prop = p_fat; ch.had_before = true;
+                ch.before = Value::integer(vf);
+                ch.after = Value::integer(nf);
+                e->props.set(p_fat, ch.after);
+                ev.changes.push_back(ch);
+            }
+        }
+        if (auto mi = minds_.find(id); mi != minds_.end())
+            mi->second.neuro.panic = std::min<std::int64_t>(
+                1000, mi->second.neuro.panic + 300);
+    });
+    // debris inherits the strongest neighbouring pillar's material
+    MaterialId rmat = kNoMaterial;
+    {
+        int nlx = 0, nly = 0;
+        if (terrain.local_cell(best_gx, best_gy, nlx, nly)) {
+            const Vec2 bcenter = terrain.cell_center(best_gx, best_gy);
+            spatial.for_each_within(bcenter, terrain.cell, [&](EntityId id) {
+                if (rmat != kNoMaterial) return;
+                const Entity* e = find(id);
+                if (e && e->alive && e->material != kNoMaterial &&
+                    terrain.contains(e->pos) &&
+                    terrain.index(e->pos) ==
+                        static_cast<std::size_t>(nly) * terrain.w + nlx)
+                    rmat = e->material;
+            });
+        }
+    }
+    PropertyBag pb;
+    const PropId p_qty = pid("quantity");
+    if (p_qty != kNoProp)
+        pb.set(p_qty, Value::integer(std::max<std::int64_t>(1, ob / 100)));
+    create_entity("rubble", rmat, center, pb);
+    // the rubble re-supports the cell: support_strength 350 (spec)
+    terrain.support_strength[ci] = 350;
+    field_cells_.insert(field_key(gx, gy));
+    mark_structural_tick(center, 3,
+        static_cast<std::uint32_t>(tick));
+    std::ostringstream nt;
+    nt << "cave_in gx=" << gx << " gy=" << gy << " ob=" << ob
+       << " support=" << total << " crush=" << crush
+       << " occupants=" << crushed;
+    ev.evidence = nt.str();
+    ledger.append(std::move(ev));
+}
+
+// Per-tick dirty-set pass: refresh derived fields once (entity truth is
+// frozen during advance_ticks), then drain collapse evaluations at their
+// historical sub-ticks — identical ordering to dt=1 xN.
+void World::structural_drift(std::int64_t n) {
+    if (n <= 0 || terrain.empty() ||
+        terrain.support_strength.size() != terrain.elevation.size()) return;
+    refresh_field_cells();
+    if (structural_dirty_.empty()) return;
+    const std::uint64_t now0 = clock_.tick();
+    const std::uint64_t t0 = now0 >= static_cast<std::uint64_t>(n)
+        ? now0 - static_cast<std::uint64_t>(n) : 0;
+    for (std::int64_t k = 0; k < n; ++k) {
+        const std::uint64_t eval_tick = t0 + static_cast<std::uint64_t>(k) + 1;
+        while (!structural_dirty_.empty()) {
+            auto it = structural_dirty_.begin();
+            if (it->second > eval_tick) break;
+            const std::uint64_t key = it->first;
+            structural_dirty_.erase(it);
+            eval_collapse_cell(
+                static_cast<std::int32_t>(key >> 32),
+                static_cast<std::int32_t>(key & 0xFFFFFFFFull), eval_tick);
+        }
+        if (structural_dirty_.empty()) break;
+    }
+    // stragglers marked "now" (end of batch) resolve on the last sub-tick
+    while (!structural_dirty_.empty()) {
+        auto it = structural_dirty_.begin();
+        const std::uint64_t key = it->first;
+        const std::uint32_t mt = it->second;
+        structural_dirty_.erase(it);
+        eval_collapse_cell(
+            static_cast<std::int32_t>(key >> 32),
+            static_cast<std::int32_t>(key & 0xFFFFFFFFull), mt);
+    }
+}
+
+// Heat diffusion across conductive cells: one 4-neighbour step per dirty
+// cell per sub-tick, hot->cold only, integer-exact. Recipients are re-marked
+// so the wave propagates until temperatures equalise (transfer 0 => no
+// re-mark => the dirty set drains).
+void World::thermal_conduct_drift(std::int64_t n) {
+    if (n <= 0 || terrain.empty() ||
+        terrain.conductivity.size() != terrain.elevation.size()) return;
+    refresh_field_cells();          // conductivity fields stay current
+    if (conductive_dirty_.empty()) return;
+    const std::uint64_t now0 = clock_.tick();
+    const std::uint64_t t0 = now0 >= static_cast<std::uint64_t>(n)
+        ? now0 - static_cast<std::uint64_t>(n) : 0;
+    static const int kDir[4][2] = {{0,-1},{1,0},{0,1},{-1,0}};  // N,E,S,W
+    auto diffuse_cell = [&](int gx, int gy, std::uint32_t mark_tick) {
+        int lx = 0, ly = 0;
+        if (!terrain.local_cell(gx, gy, lx, ly)) return;
+        const std::size_t ci = static_cast<std::size_t>(ly) * terrain.w + lx;
+        if (terrain.conductivity[ci] < 300) return;
+        for (const auto& d : kDir) {
+            int nlx = 0, nly = 0;
+            if (!terrain.local_cell(gx + d[0], gy + d[1], nlx, nly))
+                continue;
+            const std::size_t nci =
+                static_cast<std::size_t>(nly) * terrain.w + nlx;
+            if (terrain.conductivity[nci] < 300) continue;
+            const std::int64_t cur = terrain.temperature[ci];
+            const std::int64_t dst = terrain.temperature[nci];
+            if (cur <= dst) continue;
+            const std::int64_t ht =
+                ((cur - dst) * std::min<std::int64_t>(
+                    terrain.conductivity[ci],
+                    terrain.conductivity[nci])) >> 11;
+            if (ht <= 0) continue;
+            terrain.temperature[ci] = static_cast<std::int32_t>(cur - ht);
+            terrain.temperature[nci] = static_cast<std::int32_t>(dst + ht);
+            mark_conductive_tick(
+                terrain.cell_center(gx + d[0], gy + d[1]), 0, mark_tick);
+        }
+    };
+    for (std::int64_t k = 0; k < n; ++k) {
+        const std::uint64_t eval_tick = t0 + static_cast<std::uint64_t>(k) + 1;
+        for (auto it = conductive_dirty_.begin();
+             it != conductive_dirty_.end();) {
+            if (it->second > eval_tick) { ++it; continue; }
+            const std::uint64_t key = it->first;
+            it = conductive_dirty_.erase(it);
+            diffuse_cell(
+                static_cast<std::int32_t>(key >> 32),
+                static_cast<std::int32_t>(key & 0xFFFFFFFFull),
+                static_cast<std::uint32_t>(eval_tick));
+        }
+        if (conductive_dirty_.empty()) break;
+    }
+    // drain stragglers marked at/after the batch end (deterministic order)
+    while (!conductive_dirty_.empty()) {
+        auto it = conductive_dirty_.begin();
+        const std::uint64_t key = it->first;
+        conductive_dirty_.erase(it);
+        diffuse_cell(
+            static_cast<std::int32_t>(key >> 32),
+            static_cast<std::int32_t>(key & 0xFFFFFFFFull),
+            static_cast<std::uint32_t>(now0));
+    }
+}
+
+// Deterministic integer BFS surge flood along cells with conductivity >= 400:
+// N,E,S,W order, <=16 hops, V_next = (V * cond) >> 10 per hop. Entities on
+// energised cells take shock = V>>2 (+50% when wet/standing in water) and
+// fatigue += V>>1; conductors heat by V>>4.
+void World::conduct_surge_tick(Vec2 p, std::int64_t volts, std::uint32_t tick) {
+    if (terrain.empty() || terrain.conductivity.size() !=
+            terrain.elevation.size() || volts <= 0 ||
+        !terrain.contains(p)) return;
+    refresh_field_cells();          // conductivity fields may be stale
+    if (terrain.conductivity.empty()) return;
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
+    const PropId p_integ = pid("integrity"), p_fat = pid("fatigue");
+    const int sx = TerrainGrid::cell_of(p.x, terrain.cell);
+    const int sy = TerrainGrid::cell_of(p.y, terrain.cell);
+    int slx = 0, sly = 0;
+    if (!terrain.local_cell(sx, sy, slx, sly)) return;
+    const std::size_t sci =
+        static_cast<std::size_t>(sly) * terrain.w + slx;
+    if (terrain.conductivity[sci] < 400) return;
+    static const int kDir[4][2] = {{0,-1},{1,0},{0,1},{-1,0}};  // N,E,S,W
+    struct Node { int gx, gy, depth; std::int64_t v; };
+    std::vector<Node> q;
+    std::set<std::uint64_t> seen;
+    q.push_back({sx, sy, 0, volts});
+    seen.insert(field_key(sx, sy));
+    CausalEvent ev;
+    ev.tick = tick;
+    ev.action = "conduct_surge";
+    std::size_t head = 0;
+    while (head < q.size()) {
+        const Node nd = q[head++];
+        int lx = 0, ly = 0;
+        if (!terrain.local_cell(nd.gx, nd.gy, lx, ly)) continue;
+        const std::size_t ci =
+            static_cast<std::size_t>(ly) * terrain.w + lx;
+        if (terrain.conductivity[ci] < 400) continue;
+        const Vec2 center = terrain.cell_center(nd.gx, nd.gy);
+        // energised tile heats; occupants take shock + stun
+        terrain.temperature[ci] = static_cast<std::int32_t>(std::min<
+            std::int64_t>(100000,
+                static_cast<std::int64_t>(terrain.temperature[ci]) +
+                (nd.v >> 4)));
+        const bool wet = terrain.water[ci] != 0;
+        const std::int64_t shock0 = nd.v >> 2;
+        const std::int64_t shock =
+            wet ? shock0 + shock0 / 2 : shock0;
+        const std::int64_t stun = nd.v >> 1;
+        spatial.for_each_within(center, terrain.cell, [&](EntityId id) {
+            Entity* e = find(id);
+            if (!e || !e->alive || !terrain.contains(e->pos) ||
+                terrain.index(e->pos) != ci) return;
+            ev.participants.push_back(id);
+            if (p_integ != kNoProp && shock > 0) {
+                const std::int64_t vi = prop_int(*e, p_integ, 500);
+                const std::int64_t vn = std::max<std::int64_t>(0, vi - shock);
+                if (vn != vi) {
+                    StateChange ch;
+                    ch.entity = id; ch.prop = p_integ; ch.had_before = true;
+                    ch.before = Value::integer(vi);
+                    ch.after = Value::integer(vn);
+                    e->props.set(p_integ, ch.after);
+                    ev.changes.push_back(ch);
+                }
+            }
+            if (p_fat != kNoProp && stun > 0) {
+                const std::int64_t vf = prop_int(*e, p_fat, 0);
+                const std::int64_t nf = std::min<std::int64_t>(1000, vf + stun);
+                if (nf != vf) {
+                    StateChange ch;
+                    ch.entity = id; ch.prop = p_fat; ch.had_before = true;
+                    ch.before = Value::integer(vf);
+                    ch.after = Value::integer(nf);
+                    e->props.set(p_fat, ch.after);
+                    ev.changes.push_back(ch);
+                }
+            }
+        });
+        if (nd.depth >= 16) continue;
+        for (const auto& d : kDir) {
+            const int ng = nd.gx + d[0], ny = nd.gy + d[1];
+            const std::uint64_t nk = field_key(ng, ny);
+            if (seen.count(nk)) continue;
+            int nlx = 0, nly = 0;
+            if (!terrain.local_cell(ng, ny, nlx, nly)) continue;
+            const std::size_t nci =
+                static_cast<std::size_t>(nly) * terrain.w + nlx;
+            if (terrain.conductivity[nci] < 400) continue;
+            const std::int64_t vn =
+                (nd.v * terrain.conductivity[ci]) >> 10;
+            if (vn <= 0) continue;
+            seen.insert(nk);
+            q.push_back({ng, ny, nd.depth + 1, vn});
+        }
+    }
+    if (!ev.changes.empty() || !ev.participants.empty()) {
+        ev.evidence = "conductive surge V=" + std::to_string(volts) +
+                      " cells=" + std::to_string(q.size());
+        ledger.append(std::move(ev));
+    }
+}
+void World::conduct_surge(Vec2 p, std::int64_t volts) {
+    conduct_surge_tick(p, volts, static_cast<std::uint32_t>(clock_.tick()));
+}
+
+// Sensor ch115: margin = clamp((total_support - overburden) >> 2, -127,127)
+// computed live over the same Chebyshev-3 support rule as collapse eval.
+std::int64_t World::structural_margin_at(Vec2 p) const {
+    if (terrain.empty() || terrain.support_strength.size() !=
+            terrain.elevation.size() || !terrain.contains(p)) return 0;
+    const int cgx = TerrainGrid::cell_of(p.x, terrain.cell);
+    const int cgy = TerrainGrid::cell_of(p.y, terrain.cell);
+    int lx = 0, ly = 0;
+    if (!terrain.local_cell(cgx, cgy, lx, ly)) return 0;
+    const std::size_t ci = static_cast<std::size_t>(ly) * terrain.w + lx;
+    const std::int64_t ob = terrain.overburden_load.empty() ? 0 :
+        terrain.overburden_load[ci];
+    std::int64_t total = 0;
+    if (terrain.support_strength[ci] == 0) {
+        for (int dy = -3; dy <= 3; ++dy)
+            for (int dx = -3; dx <= 3; ++dx) {
+                const int d = std::max(std::abs(dx), std::abs(dy));
+                if (d < 1) continue;
+                int nlx = 0, nly = 0;
+                if (!terrain.local_cell(cgx + dx, cgy + dy, nlx, nly))
+                    continue;
+                const std::size_t nci =
+                    static_cast<std::size_t>(nly) * terrain.w + nlx;
+                const std::int64_t ss = terrain.support_strength[nci];
+                if (ss > 0) total += ss >> (d - 1);
+            }
+        total = std::min<std::int64_t>(total, 1000);
+    } else {
+        total = 1000;                    // self-supporting cell
+    }
+    return std::clamp<std::int64_t>((total - ob) >> 2, -127, 127);
+}
+
+// Spawn/move bookkeeping: a relevant entity appearing on a cell can change
+// that cell's fields AND its neighbours' support totals. Enclosures mark
+// their whole footprint (overburden), everything else just its own cell.
+void World::note_entity_cells(const Entity& e, Vec2 from, Vec2 to) {
+    if (terrain.empty() || terrain.cell <= 0) return;
+    const bool moved = (from.x != to.x || from.y != to.y);
+    if (e.kind_name == SIMLAB_KIND("enclosure")) {
+        cover_dirty_ = true;
+        static thread_local SeqPidCache pid_c_;
+        SeqPid pid(pid_c_, props);
+        const PropId p_rad = pid("footprint_radius");
+        const std::int64_t r =
+            p_rad != kNoProp ? prop_int(e, p_rad, 0) : 0;
+        auto mark_cover = [&](Vec2 c) {
+            if (!terrain.contains(c)) return;
+            const int cgx = TerrainGrid::cell_of(c.x, terrain.cell);
+            const int cgy = TerrainGrid::cell_of(c.y, terrain.cell);
+            const int rc = r > 0 ? static_cast<int>(r / terrain.cell) + 1 : 0;
+            for (int dy = -rc; dy <= rc; ++dy)
+                for (int dx = -rc; dx <= rc; ++dx)
+                    mark_structural_tick(
+                        terrain.cell_center(cgx + dx, cgy + dy), 0,
+                        static_cast<std::uint32_t>(clock_.tick()));
+        };
+        if (moved) mark_cover(from);
+        mark_cover(to);
+        return;
+    }
+    if (!entity_structural_relevance(e)) return;
+    const std::uint32_t now = static_cast<std::uint32_t>(clock_.tick());
+    if (moved && terrain.contains(from))
+        mark_structural_tick(from, 3, now);
+    if (!terrain.contains(to)) return;
+    mark_structural_tick(to, 3, now);
+    mark_conductive_tick(to, 0, now);
+}
+
+// Volatile-charge detonation. A material is a candidate when its `stability`
+// prop (permille; absent = 1000 inert) is low AND `flammability` is high.
+// Priming: entity temperature > 70C (700 deciC), the terrain cell hotter
+// than that, or a kinetic hit within the last 40 ticks (`last_impact_tick`,
+// stamped by deliver_blow). Blast geometry is pure integer math on the
+// material's own numbers — no material is ever named in code:
+//   R  = clamp((flammability-400)/100 + density/1000000, 1, 6)   [tiles]
+//   E  = (flammability * (1000 - stability)) >> 11               [impulse]
+//   dmg(d) = E/(d+1) + (edge_sharpness*dmg)>>10                  [shrapnel]
+// Chebyshev distance, damage lands on `integrity`, the charge's own cell
+// and every cell in radius gain heat + soot (chain-detonation fuel).
+void World::detonation_drift(std::int64_t n) {
+    if (n <= 0) return;
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, props);
+    const PropId p_temp = pid("temperature"),
+                 p_stab = pid("stability"),
+                 p_flamm = pid("flammability"),
+                 p_dens = pid("density"),
+                 p_sharp = pid("edge_sharpness"),
+                 p_integ = pid("integrity"),
+                 p_impact = pid("last_impact_tick"),
+                 p_contained = pid("contained");
+    if (p_temp == kNoProp || p_stab == kNoProp || p_flamm == kNoProp ||
+        p_integ == kNoProp) return;
+
+    // Candidate set: alive entities whose MATERIAL could ever detonate.
+    // Rebuilt once per call — membership only changes on spawn/death, and
+    // both are rare relative to n; prop VALUES are re-read every tick.
+    struct Cand { EntityId id; std::int64_t flamm, stab, dens, sharp; };
+    std::vector<Cand> cands;
+    for (const auto& ep : entities) {
+        const Entity& e = *ep;
+        if (!e.alive || e.material == kNoMaterial) continue;
+        const MaterialDef* md = materials.find(e.material);
+        if (!md) continue;
+        auto mp = [&](PropId p, std::int64_t dflt) -> std::int64_t {
+            const auto it = p != kNoProp ? md->props.find(p) : md->props.end();
+            return (it != md->props.end() &&
+                    (it->second.type == ValType::Integer ||
+                     it->second.type == ValType::Fixed)) ? it->second.i : dflt;
+        };
+        const std::int64_t fl = mp(p_flamm, 0), st = mp(p_stab, 1000);
+        if (fl >= 600 && st < 300)
+            cands.push_back({e.id, fl, st, mp(p_dens, 1000000),
+                             mp(p_sharp, 0)});
+    }
+    if (cands.empty()) return;
+
+    const std::uint64_t now0 = clock_.tick();
+    const std::uint64_t t0 = now0 >= static_cast<std::uint64_t>(n)
+        ? now0 - static_cast<std::uint64_t>(n) : 0;
+    // conductive-surge origins collected per sub-tick (heat >= 400 on a
+    // >=400-conductivity cell), executed after the blast event commits
+    std::vector<std::pair<Vec2, std::int64_t>> surges;
+    for (std::int64_t k = 0; k < n; ++k) {
+        const std::uint64_t now = t0 + static_cast<std::uint64_t>(k) + 1;
+        surges.clear();
+        bool any_blast = false;
+        CausalEvent ev;
+        ev.tick = now;
+        ev.action = "detonation";
+        ev.applied_laws.push_back(4);                    // physics.heat
+        for (const Cand& c : cands) {
+            const Entity* src = find(c.id);
+            if (!src || !src->alive) continue;
+            if (lawutil::is_contained(*this, *src, p_contained)) continue;
+            // ---- priming check -------------------------------------------
+            bool primed = false;
+            const Value* tv = prop_of(*src, p_temp);
+            if (tv && tv->type == ValType::Integer && tv->i > 700) primed = true;
+            if (!primed && !terrain.empty() && terrain.contains(src->pos) &&
+                terrain.temp_at(src->pos) > 700) primed = true;
+            if (!primed && p_impact != kNoProp) {
+                const std::int64_t it = prop_int(*src, p_impact, 0);
+                if (it > 0 && now - static_cast<std::uint64_t>(it) <= 40)
+                    primed = true;
+            }
+            if (!primed) continue;
+
+            // ---- blast geometry (integer-only, material-driven) -----------
+            const std::int64_t R = std::clamp<std::int64_t>(
+                (c.flamm - 400) / 100 + c.dens / 1000000, 1, 6);
+            const std::int64_t E =
+                (c.flamm * (1000 - c.stab)) >> 11;
+            if (E <= 0) continue;
+            // every entity within Chebyshev R takes attenuated damage
+            for (const auto& vp : entities) {
+                Entity& v = *vp;
+                if (!v.alive) continue;
+                const std::int64_t dx = v.pos.x - src->pos.x;
+                const std::int64_t dy = v.pos.y - src->pos.y;
+                if (dx < 0 ? -dx > R : dx > R) continue;
+                if (dy < 0 ? -dy > R : dy > R) continue;
+                const std::int64_t d = std::max<std::int64_t>(
+                    dx < 0 ? -dx : dx, dy < 0 ? -dy : dy);
+                std::int64_t dmg = E / (d + 1);
+                if (dmg <= 0) continue;
+                dmg += (c.sharp * dmg) >> 10;        // shrapnel bonus
+                const std::int64_t vi = prop_int(v, p_integ, 500);
+                const std::int64_t vn = std::max<std::int64_t>(0, vi - dmg);
+                if (vn == vi) continue;
+                StateChange ch;
+                ch.entity = v.id; ch.prop = p_integ; ch.had_before = true;
+                ch.before = Value::integer(vi); ch.after = Value::integer(vn);
+                v.props.set(p_integ, ch.after);
+                ev.changes.push_back(ch);
+                ev.participants.push_back(v.id);
+                any_blast = true;
+                // heat spike on the victim (chain-fuel for neighbours)
+                if (p_temp != kNoProp) {
+                    const Value* cv = prop_of(v, p_temp);
+                    const std::int64_t cur =
+                        cv && cv->type == ValType::Integer ? cv->i : 200;
+                    const std::int64_t nv = std::min<std::int64_t>(
+                        20000, cur + (dmg >> 1));
+                    if (nv != cur) {
+                        StateChange tc;
+                        tc.entity = v.id; tc.prop = p_temp;
+                        tc.had_before = cv != nullptr;
+                        tc.before = cv ? *cv : Value::integer(200);
+                        tc.after = Value::integer(nv);
+                        v.props.set(p_temp, tc.after);
+                        ev.changes.push_back(tc);
+                    }
+                }
+            }
+            // terrain: heat + soot in every cell the blast covers
+            if (!terrain.empty()) {
+                const int reach = static_cast<int>(R) + 1;
+                for (int oy = -reach; oy <= reach; ++oy)
+                    for (int ox = -reach; ox <= reach; ++ox) {
+                        const Vec2 cp{src->pos.x + ox * terrain.cell,
+                                      src->pos.y + oy * terrain.cell};
+                        if (!terrain.contains(cp)) continue;
+                        const std::size_t ci = terrain.index(cp);
+                        const std::int64_t cheb = std::max<std::int64_t>(
+                            std::llabs(ox), std::llabs(oy));
+                        const std::int64_t heat = std::max<std::int64_t>(
+                            0, E / 4 - cheb * E / 8);
+                        if (heat > 0)
+                            terrain.temperature[ci] = static_cast<std::int32_t>(
+                                std::min<std::int64_t>(20000,
+                                    static_cast<std::int64_t>(
+                                        terrain.temperature[ci]) + heat));
+                        add_pollution(cp, E / 8);
+                        // conduction: heated conductive cells join the
+                        // diffusion dirty-set; a violent spike on a >=400
+                        // conductor triggers a surge flood
+                        if (terrain.conductivity.size() ==
+                                terrain.elevation.size() &&
+                            terrain.conductivity[ci] >= 300)
+                            mark_conductive_tick(cp, 0,
+                                static_cast<std::uint32_t>(now));
+                        if (terrain.conductivity.size() ==
+                                terrain.elevation.size() &&
+                            terrain.conductivity[ci] >= 400 && heat >= 400)
+                            surges.emplace_back(cp, heat);
+                    }
+                // blasts can destroy load-bearing cells: re-evaluate
+                // structural support in the spec's 4-cell radius
+                mark_structural_tick(src->pos, 4,
+                    static_cast<std::uint32_t>(now));
+            }
+            // the charge itself is consumed — kill it outright (same reap
+            // convention as integrity<=0) so a multi-tick drift call cannot
+            // re-detonate it on the next sub-tick before metabolize runs.
+            {
+                Entity* s = find(c.id);
+                if (s && s->alive) {
+                    StateChange ch;
+                    ch.entity = s->id; ch.prop = p_integ; ch.had_before = true;
+                    ch.before = Value::integer(prop_int(*s, p_integ, 500));
+                    ch.after = Value::integer(0);
+                    s->props.set(p_integ, ch.after);
+                    ev.changes.push_back(ch);
+                    ev.participants.push_back(s->id);
+                    any_blast = true;
+                    s->alive = false;
+                    spatial.erase(s->id);
+                }
+            }
+            std::ostringstream nt;
+            nt << "detonation id=" << c.id << " flamm=" << c.flamm
+               << " stab=" << c.stab << " R=" << R << " E=" << E;
+            ev.evidence += nt.str() + "; ";
+        }
+        if (any_blast) {
+            ev.evidence = "volatile charge detonated; " + ev.evidence;
+            const EventId evid = ledger.append(std::move(ev));
+            // tribal trauma: blast participants lived it (learner path),
+            // minds in sight of any victim observed it (witness path) —
+            // same split World::interact uses, so doctrines and engrams
+            // form exactly as if the catastrophe were an action.
+            if (const CausalEvent* pev = ledger.find(evid)) {
+                std::set<EntityId> learners, seers;
+                for (EntityId pid_ : pev->participants)
+                    if (minds_.count(pid_)) learners.insert(pid_);
+                const PropId sight = SIMLAB_PID(props, "sight_range");
+                for (const auto& [wid, wm] : minds_) {
+                    (void)wm;
+                    if (learners.count(wid)) continue;
+                    const Entity* we = find(wid);
+                    if (!we || !we->alive) continue;
+                    const std::int64_t range = sight != kNoProp
+                        ? prop_int(*we, sight, 0) : 0;
+                    if (range <= 0) continue;
+                    for (EntityId pid_ : pev->participants) {
+                        const Entity* pe = find(pid_);
+                        if (!pe) continue;
+                        if (dist2(we->pos, pe->pos) <= range * range) {
+                            seers.insert(wid);
+                            break;
+                        }
+                    }
+                }
+                for (EntityId lid : learners) learn_from_event(lid, evid);
+                for (EntityId wid : seers)
+                    witness_from_event(*this, wid, *pev);
+            }
+        }
+        // conductive surges triggered by this sub-tick's blasts run after
+        // the detonation event so the ledger keeps causal order
+        for (const auto& [sp, sv] : surges)
+            conduct_surge_tick(sp, sv, static_cast<std::uint32_t>(now));
+    }
+}
+
+void World::arch_drift(Entity& e, std::int64_t pending, std::uint64_t now,
+                       CausalEvent& ev, std::vector<SpawnSpec>& out) {
+    if (pending <= 0 || !e.alive) return;
+    const PropId p_da = SIMLAB_PID(props, "decay_accum");
+    const PropId p_wres = SIMLAB_PID(props, "weather_resistance");
+    const PropId p_integ = SIMLAB_PID(props, "integrity");
+    const PropId p_rad = SIMLAB_PID(props, "footprint_radius");
+    const PropId p_ratio = SIMLAB_PID(props, "enclosure_ratio");
+
+    if (e.kind_name == SIMLAB_KIND("portal")) {
+        // A portal lives only while an enclosure footprint still covers it;
+        // collapse or relocation orphans the passage and it fails.
+        bool hosted = false;
+        for (const auto& ep : entities) {
+            const Entity& h = *ep;
+            if (!h.alive || h.id == e.id || h.kind_name != SIMLAB_KIND("enclosure") ||
+                p_rad == kNoProp) continue;
+            const std::int64_t r = prop_int(h, p_rad, 0);
+            if (r <= 0) continue;
+            const std::int64_t dx = h.pos.x - e.pos.x;
+            const std::int64_t dy = h.pos.y - e.pos.y;
+            if (dx * dx + dy * dy <= r * r) { hosted = true; break; }
+        }
+        if (!hosted) {
+            e.alive = false;
+            spatial.erase(e.id);
+            ev.evidence += "portal orphaned; ";
+        }
+        return;
+    }
+    if (e.kind_name != SIMLAB_KIND("enclosure") || p_da == kNoProp) return;
+
+    // ---- trespass / consent scan -----------------------------------------
+    // Every minded agent inside the footprint is either consented (owner,
+    // entry_granted, own claim) or trespassing. `inside:<enc>` marks current
+    // presence so alerts fire once per entry, not per tick — idempotent and
+    // therefore LOD-exact (positions/beliefs are interact-stable).
+    {
+        const std::int64_t r = p_rad != kNoProp ? prop_int(e, p_rad, 0) : 0;
+        const std::string owns_key = "owns:" +
+            std::to_string(static_cast<std::uint64_t>(e.id));
+        const std::string inside_key = "inside:" +
+            std::to_string(static_cast<std::uint64_t>(e.id));
+        const std::string grant_key = "entry_granted:" +
+            std::to_string(static_cast<std::uint64_t>(e.id));
+        const std::string tres_key = "trespass:" +
+            std::to_string(static_cast<std::uint64_t>(e.id));
+        // owners = minds holding a Verified-grade owns belief on this shell
+        std::vector<EntityId> owners;
+        for (const auto& [oid, om] : minds_) {
+            (void)om;
+            const Belief* b = om.find_belief(owns_key);
+            if (b && b->confidence >= 600) owners.push_back(oid);
+        }
+        if (r > 0 && !owners.empty()) {
+            const PropId p_sight = SIMLAB_PID(props, "sight_range");
+            for (auto& [mid, mm] : minds_) {
+                const Entity* me = find(mid);
+                if (!me || !me->alive) continue;
+                const std::int64_t dx = me->pos.x - e.pos.x;
+                const std::int64_t dy = me->pos.y - e.pos.y;
+                const bool inside = dx * dx + dy * dy <= r * r;
+                auto ib_it = mm.beliefs.find(inside_key);
+                Belief* ib = ib_it != mm.beliefs.end() ? &ib_it->second
+                                                       : nullptr;
+                if (!inside) {
+                    if (ib) { mm.beliefs.erase(inside_key); }
+                    continue;
+                }
+                bool consent = false;
+                for (EntityId o : owners)
+                    if (o == mid) { consent = true; break; }
+                if (!consent) {
+                    const Belief* gb = mm.find_belief(grant_key);
+                    if (gb && gb->confidence >= 500) consent = true;
+                    const Belief* ob = mm.find_belief(owns_key);
+                    if (ob && ob->confidence >= 600) consent = true;
+                }
+                if (consent) {
+                    if (ib) mm.beliefs.erase(inside_key);
+                    continue;
+                }
+                if (!ib) {
+                    // fresh entry: mark presence + trespass state
+                    Belief& in = mm.belief(inside_key);
+                    in.confidence = 1000; in.status = BeliefStatus::Observed;
+                    in.last_tick = now;
+                    Belief& tb = mm.belief(tres_key);
+                    tb.confidence = 1000; tb.status = BeliefStatus::Observed;
+                    tb.last_tick = now;
+                    // alert only if an owner could plausibly see the shell
+                    for (EntityId o : owners) {
+                        const Entity* oe = find(o);
+                        if (!oe || !oe->alive) continue;
+                        const std::int64_t ox = oe->pos.x - e.pos.x;
+                        const std::int64_t oy = oe->pos.y - e.pos.y;
+                        const std::int64_t sight = p_sight != kNoProp
+                            ? prop_int(*oe, p_sight, 0) : 0;
+                        if (ox * ox + oy * oy <= sight * sight * 4) {
+                            AgentMind& om = mind(o);
+                            Belief& al = om.belief("alert:" +
+                                std::to_string(static_cast<std::uint64_t>(mid)));
+                            al.confidence = 800;
+                            al.status = BeliefStatus::Observed;
+                            al.last_tick = now;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- weathering --------------------------------------------------------
+    const std::int64_t wres = p_wres != kNoProp ? prop_int(e, p_wres, 500) : 500;
+    const std::int64_t accum0 = p_da != kNoProp ? prop_int(e, p_da, 0) : 0;
+    const std::int64_t accum = accum0 + pending * (1000 - wres);
+    std::int64_t integ = p_integ != kNoProp ? prop_int(e, p_integ, 500) : 500;
+    std::int64_t fires = accum / 64000;
+    std::int64_t rem = accum % 64000;
+    // per-fire evaluation keeps collapse ordering identical to ticked play
+    while (fires-- > 0 && e.alive && integ > 0) {
+        integ -= 25;
+        if (integ <= 0) break;
+    }
+    if (integ <= 0 && e.alive) {
+        // collapse: shell fails, debris falls, occupants take impact
+        const std::int64_t r = p_rad != kNoProp ? prop_int(e, p_rad, 0) : 0;
+        static const std::int64_t kOff[3][2] = {
+            {1, 0}, {-1, 0}, {0, -1}};
+        for (int i = 0; i < 3; ++i) {
+            SpawnSpec ds;
+            ds.kind = "rubble"; ds.material = e.material;
+            ds.pos = {e.pos.x + static_cast<std::int32_t>(
+                          r * kOff[i][0] / 2),
+                      e.pos.y + static_cast<std::int32_t>(
+                          r * kOff[i][1] / 2)};
+            PropertyBag pb;
+            const PropId pq = SIMLAB_PID(props, "quantity");
+            const PropId pi = SIMLAB_PID(props, "integrity");
+            if (pq != kNoProp) pb.set(pq, Value::integer(std::max<
+                std::int64_t>(1, r / 20)));
+            if (pi != kNoProp) pb.set(pi, Value::integer(80));
+            ds.props = pb;
+            out.push_back(std::move(ds));
+        }
+        if (p_integ != kNoProp && r > 0) {
+            for (EntityId oid : spatial.within(e.pos, r)) {
+                if (oid == e.id) continue;
+                Entity* oe = find(oid);
+                if (!oe || !oe->alive || p_integ == kNoProp) continue;
+                const std::int64_t oi = prop_int(*oe, p_integ, 500);
+                if (oi <= 0) continue;
+                const std::int64_t na = std::max<std::int64_t>(0, oi - 300);
+                StateChange ch;
+                ch.entity = oid; ch.prop = p_integ; ch.had_before = true;
+                ch.before = Value::integer(oi);
+                ch.after = Value::integer(na);
+                oe->props.set(p_integ, ch.after);
+                ev.changes.push_back(ch);
+                ev.participants.push_back(oid);
+            }
+        }
+        e.alive = false;
+        spatial.erase(e.id);
+        ev.participants.push_back(e.id);
+        ev.evidence += "enclosure collapsed; ";
+        return;
+    }
+    // write back accumulator remainder + integrity
+    if (p_da != kNoProp) {
+        const std::int64_t cur = prop_int(e, p_da, 0);
+        if (rem != cur) {
+            StateChange ch;
+            ch.entity = e.id; ch.prop = p_da; ch.had_before = true;
+            ch.before = Value::integer(cur);
+            ch.after = Value::integer(rem);
+            e.props.set(p_da, Value::integer(rem));
+            ev.changes.push_back(ch);
+        }
+    }
+    if (p_integ != kNoProp) {
+        const std::int64_t cur = prop_int(e, p_integ, 500);
+        if (integ != cur) {
+            StateChange ch;
+            ch.entity = e.id; ch.prop = p_integ; ch.had_before = true;
+            ch.before = Value::integer(cur);
+            ch.after = Value::integer(integ);
+            e.props.set(p_integ, Value::integer(integ));
+            ev.changes.push_back(ch);
+            ev.participants.push_back(e.id);
+        }
+    }
+}
+
+}  // namespace simlab
+
+namespace simlab {
+// public display codec for the viewer/patron layer (same as the codex)
+std::string lang_render_word(std::uint32_t seed, std::int64_t syllables, std::uint64_t world_seed) {
+    return render_seed(seed, syllables, world_seed);
+}
 }  // namespace simlab

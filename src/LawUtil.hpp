@@ -9,12 +9,33 @@
 
 namespace simlab::lawutil {
 
+// Weapon profile of one blow (Phase 12.6). All channels are material/
+// composite properties: edge_sharpness (cut), blunt_mass (impulse),
+// coat_toxin / coat_strain (what a penetrating edge injects). `mech`
+// overrides the damage-mechanism tag ("projectile", "blast").
+struct Blow {
+    std::int64_t sharp = 0, blunt = 0, coat_toxin = 0, coat_strain = 0;
+    const char* mech = nullptr;
+};
+std::int64_t armor_resist(const World& w, EntityId body);
+// Passive kinetic attenuation from rigid carried/worn items (spec 1.3).
+// Returns reduction in permille (0..750); `shield` gets the best item.
+std::int64_t emergent_armor(const World& w, EntityId body, EntityId& shield);
+Blow blow_of(const World& w, EntityId weapon, std::int64_t base_edge);
+void deliver_blow(const World& w, PredictionResult& r, EntityId tid,
+                  std::int64_t E, const Blow& b, EntityId striker,
+                  std::int64_t& wear_total);
+// Energetic release around `center` (WarfareLaws.cpp). 0 = too weak to blast.
+std::int64_t blast(const World& w, PredictionResult& r, Vec2 center,
+                   std::int64_t expansion, std::int64_t casing,
+                   std::int64_t mass, const std::vector<EntityId>& exclude);
+
 // Actors without a `reach` prop get a default arm-span of 64 map units.
 constexpr std::int64_t kDefaultReach = 64;
 
 inline PropId pid(const World& w, const char* name) {
-    const PropertyDef* d = w.props.find_name(name);
-    return d ? d->id : kNoProp;
+    static thread_local LitPidCache c_;
+    return c_.get(w.props, name);
 }
 
 inline void add_cond(PredictionResult& r, const char* what, std::int64_t actual,
@@ -76,6 +97,43 @@ inline bool charge_energy(const Entity& actor, PropId energy_pid, std::int64_t c
         return false;
     }
     set_change(r, actor.id, energy_pid, before, before - cost);
+    return true;
+}
+
+// ---- conditioning (endurance) ----------------------------------------------
+// `endurance` (permille 0..1000) is the trained phenotype: it discounts the
+// energy price of physical effort, slows metabolic fatigue accrual and
+// speeds rest recovery (see drift_needs / predict_rest / swim_stroke_cost).
+// Entities without the prop are unconditioned (factor 1000, no discount).
+inline std::int64_t endurance_of(const World& w, const Entity& e) {
+    const PropId p = pid(w, "endurance");
+    return p != kNoProp ? w.prop_int(e, p, 0) : 0;
+}
+// Effort energy factor in permille: 1000 untrained -> 650 at endurance 1000
+// (a fit body does the same work for ~35% less energy).
+inline std::int64_t effort_permille(const World& w, const Entity& e) {
+    return 1000 - std::min<std::int64_t>(endurance_of(w, e), 1000) * 35 / 100;
+}
+// Physical-work energy charge: pays `cost` discounted by endurance but
+// accrues `exertion` strain on the GROSS cost — training stimulus is the
+// work done, not the energy saved. Rest converts strain to endurance.
+// Use for locomotion/extraction/combat/labor verbs; social-mental verbs
+// keep plain charge_energy (no conditioning from talking).
+inline bool charge_effort(const World& w, const Entity& actor,
+                          PropId energy_pid, std::int64_t cost,
+                          PredictionResult& r) {
+    if (cost <= 0) return true;
+    if (!charge_energy(actor, energy_pid,
+                       cost * effort_permille(w, actor) / 1000, r))
+        return false;
+    const PropId ex_p = pid(w, "exertion");
+    if (ex_p != kNoProp) {
+        const bool had = w.prop_of(actor, ex_p) != nullptr;
+        const std::int64_t cur = w.prop_int(actor, ex_p, 0);
+        const std::int64_t nxt =
+            std::min<std::int64_t>(100000000, cur + cost * 8);
+        if (nxt != cur || !had) set_change(r, actor.id, ex_p, cur, nxt);
+    }
     return true;
 }
 
@@ -143,5 +201,27 @@ inline bool conscious_enough(const World& w, const Entity& actor,
     r.failure = "unconscious (consciousness " + std::to_string(v->i) + ")";
     return false;
 }
+
+// ---- maritime physics (Primordial ruleset; LocomotionLaws.cpp) -------------
+// Water depth of the terrain cell under `p` in metres (0 = land): sea =
+// sea_level - elevation (>= 20), a basin lake 40, a river 12 (wadeable).
+std::int64_t water_depth(const World& w, Vec2 p);
+// Wave energy 0..1000 at `p`: deeper water + stronger wind = bigger swell.
+std::int64_t wave_at(const World& w, Vec2 p);
+// Depth a body can wade through on foot (no swimming).
+constexpr std::int64_t kWadeDepth = 25;
+// Craft the actor is aboard (relation "aboard" actor -> craft), or kNoEntity.
+EntityId craft_of(const World& w, EntityId actor);
+// Mass (grams) the water must hold up to keep `e` afloat: its own excess
+// over neutral buoyancy + 1000 g of head-above-water + what it wields/wears
+// (denser-than-water gear sinks you: armour and stone drown swimmers).
+std::int64_t sinking_load(const World& w, const Entity& e);
+// Fatigue (permille) one swimming stroke costs `e` in the water at `p`:
+// depth, swell, |water temp - normal_body_temp| and load make it dearer,
+// practice (swim_skill) cheaper. Entities without a thermal phenotype pay
+// no temperature term.
+std::int64_t swim_stroke_cost(const World& w, const Entity& e, Vec2 p);
+// Lift (grams) a floating craft still has after everyone aboard.
+std::int64_t craft_capacity_left(const World& w, EntityId craft);
 
 }  // namespace simlab::lawutil

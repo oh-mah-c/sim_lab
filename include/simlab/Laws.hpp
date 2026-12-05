@@ -1,10 +1,12 @@
 #pragma once
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
 #include "Causal.hpp"
 #include "Entity.hpp"
 #include "Types.hpp"
+#include "Brain.hpp"
 
 namespace simlab {
 
@@ -56,6 +58,24 @@ struct SpawnSpec {
         std::int64_t charge = 0;
     };
     std::vector<LegacyEngram> legacy;
+    // CL-1 Phase 2 (Baldwin): inherited brain — slow weights + hyper-genes
+    // only. Fast weights/h/replay always start empty on the newborn.
+    // Invalid/empty -> the spawn gets a hash-initialized brain lazily.
+    BrainGenome brain;
+    // Open-ended invention: when has_synth is set the spawn's material does
+    // not exist yet — World::interact materializes it from this descriptor
+    // at commit time (synth_id -> MaterialDef in the registry + a
+    // SynthRecord for the catalog). `material` stays kNoMaterial meanwhile.
+    struct SynthSpec {
+        std::uint64_t synth_id = 0;
+        std::string verb;
+        MaterialId parent_a = kNoMaterial;
+        MaterialId parent_b = kNoMaterial;
+        std::int64_t temp_band = 0;
+        std::array<std::int64_t, 8> attrs{};
+    };
+    SynthSpec synth;
+    bool has_synth = false;
 };
 
 // A proposed entity relocation — first-class causal change alongside
@@ -302,6 +322,47 @@ public:
     LawId id() const override;
     const char* name() const override { return "physical.combine"; }
     std::vector<std::string> domains() const override { return {"physical", "biological"}; }
+    bool supports(const World& w, const InteractionContext& ctx) const override;
+    PredictionResult predict(const World& w, const InteractionContext& ctx) const override;
+    std::unique_ptr<INaturalLawModel> clone() const override;
+};
+
+// ---- Open-ended invention ------------------------------------------------------
+// SmeltModel (id 24) sits BEFORE ThermalModel: bare "heat" on a target already
+// at/above its material's smelt_temp synthesizes a smelted product instead of
+// just warming it. SynthesisModel (id 25) is LAST: "combine" with >=2 material
+// targets and "process" naming no authored recipe blend inputs' physical
+// attribute vectors into a brand-new MaterialDef (registered at commit).
+class SmeltModel final : public INaturalLawModel {
+public:
+    LawId id() const override;
+    const char* name() const override { return "physical.smelt"; }
+    std::vector<std::string> domains() const override { return {"physical"}; }
+    bool supports(const World& w, const InteractionContext& ctx) const override;
+    PredictionResult predict(const World& w, const InteractionContext& ctx) const override;
+    std::unique_ptr<INaturalLawModel> clone() const override;
+};
+
+class SynthesisModel final : public INaturalLawModel {
+public:
+    LawId id() const override;
+    const char* name() const override { return "physical.synthesize"; }
+    std::vector<std::string> domains() const override { return {"physical"}; }
+    bool supports(const World& w, const InteractionContext& ctx) const override;
+    PredictionResult predict(const World& w, const InteractionContext& ctx) const override;
+    std::unique_ptr<INaturalLawModel> clone() const override;
+};
+
+// ---- Warfare model (Phase 12.6) ------------------------------------------------
+// launch / coat / don / doff / mobilize — weapons, armor and armies emerge
+// from material numbers (edge_sharpness, blunt_mass, elasticity, tensile,
+// armor_penetration_resist, volatility, expansion_force) and the diplomatic
+// ledger. No weapon, armor, unit or tech names exist in the engine.
+class WarfareModel final : public INaturalLawModel {
+public:
+    LawId id() const override;
+    const char* name() const override { return "warfare"; }
+    std::vector<std::string> domains() const override { return {"physical", "social"}; }
     bool supports(const World& w, const InteractionContext& ctx) const override;
     PredictionResult predict(const World& w, const InteractionContext& ctx) const override;
     std::unique_ptr<INaturalLawModel> clone() const override;

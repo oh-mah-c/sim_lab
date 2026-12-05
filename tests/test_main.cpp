@@ -10,12 +10,24 @@
 #include <set>
 #include <map>
 #include <string>
+#include <cstring>
+#include <array>
 #include "simlab/World.hpp"
 #include "simlab/Geometry.hpp"
 #include "simlab/WorldGen.hpp"
+#include "simlab/render/Atlas.hpp"
+#include "simlab/render/Snapshot.hpp"
+#include "simlab/render/Patron.hpp"
 #include "simlab/Discovery.hpp"
 #include "simlab/Driver.hpp"
+#include "simlab/Genesis.hpp"
+#include "../src/LawUtil.hpp"
 #include "simlab/Chronicle.hpp"
+#include "simlab/Brain.hpp"
+#include "simlab/NarrativeHost.hpp"
+#include "simlab/GenePool.hpp"
+#include <chrono>
+#include <thread>
 
 using namespace simlab;
 
@@ -2398,11 +2410,11 @@ static void test_phase7_biology() {
             CHECK(pv && pv->type == ValType::Integer && pv->i == v);
         }
         // BOTH parents paid their half of the offspring's energy reserve
-        // (conservation: child_init 40000 + gestation overhead, split evenly)
+        // (exact conservation: litter 40000 split evenly, no overhead burn)
         const Entity* pa = w.find(a);
         const Entity* pb = w.find(b);
-        CHECK(w.prop_int(*pa, energy_p, 0) == 100000 - 40000);
-        CHECK(w.prop_int(*pb, energy_p, 0) == 100000 - 40000);
+        CHECK(w.prop_int(*pa, energy_p, 0) == 100000 - 20000);
+        CHECK(w.prop_int(*pb, energy_p, 0) == 100000 - 20000);
         // the newborn carries the initial energy carved out of the parents
         CHECK(w.prop_int(*child, energy_p, 0) == 40000);
         // relations: both parents recorded as parent_of the child
@@ -3161,22 +3173,32 @@ static void test_phase9_autonomous_civilization() {
     CHECK(!ch.allele_sums.empty());     // allele means computable for drift
     if (full_run) CHECK(!ch.verified_methods.empty()); // Verified MethodKeys exist
     CHECK(ch.energy.first > 0);         // energy was really spent
-    // fruit is CONSERVED: total fruit_count over every fruiting plant never
-    // exceeds the planted ceiling (20 bushes x max_fruit 40 = 800) — fruit is
-    // gained only by regrowth toward max_fruit, never created ex nihilo.
+    // fruit is CONSERVED per plant: every LIVING fruiting plant holds at most
+    // its own max_fruit, so the total never exceeds the sum of the living
+    // plants' ceilings — fruit is gained only by regrowth toward max_fruit,
+    // never created ex nihilo. (The seed bank germinates NEW bushes, so a
+    // fixed "20 bushes x 40" ceiling would be wrong; the law is per plant.)
     // (Bush bodies are living_wood; the wild_berries material only exists as
     // detached fruit, so material inventory cannot see on-branch stock.)
     {
         const PropId fcp = pid(wA, "fruit_count");
         const PropId fmp = pid(wA, "fruit_material");
-        std::int64_t fruit_total = 0;
+        const PropId fmx = pid(wA, "max_fruit");
+        std::int64_t fruit_total = 0, fruit_ceiling = 0;
+        bool per_plant_ok = true;
         for (const auto& ep : wA.entities) {
+            if (!ep->alive) continue;
             const Value* fv = wA.prop_of(*ep, fmp);
             if (!fv || fv->type != ValType::Text || fv->s != "wild_berries")
                 continue;
-            fruit_total += wA.prop_int(*ep, fcp, 0);
+            const std::int64_t fc = wA.prop_int(*ep, fcp, 0);
+            const std::int64_t mx = wA.prop_int(*ep, fmx, 0);
+            if (fc < 0 || fc > mx) per_plant_ok = false;
+            fruit_total += fc;
+            fruit_ceiling += mx;
         }
-        if (full_run) CHECK(fruit_total <= 800);
+        CHECK(per_plant_ok);
+        CHECK(fruit_total <= fruit_ceiling);
     }
     // ---- two-layer flora over the whole run ---------------------------------
     // every bush BODY survives (eating/spoiling fruit never kills it), and the
@@ -3288,6 +3310,12 @@ static void test_phase9_autonomous_civilization() {
     // ---- deterministic replay ------------------------------------------------
     autonomous_run(wB, cycles);
     CHECK(wA.state_hash() == wB.state_hash());
+    std::printf("  capstone fingerprint: cycles=%lld tick=%llu entities=%zu "
+                "ledger=%zu state_hash=%016llx content_hash=%016llx\n",
+                (long long)cycles, (unsigned long long)wA.clock_.tick(),
+                wA.entities.size(), wA.ledger.size(),
+                (unsigned long long)wA.state_hash(),
+                (unsigned long long)wA.content_hash());
     Chronicle chB = analyze_world(wB);
     CHECK(chB.verified_methods == ch.verified_methods);
     CHECK(chB.genome_lineages == ch.genome_lineages);
@@ -6903,57 +6931,5392 @@ static void test_causal_language_syntax_rosetta_and_inscriptions() {
     }
 }
 
-int main() {
-    test_registries();
-    test_new_material_data_only();
-    test_physics_property_driven();
-    test_unknown_interaction();
-    test_causal_chain();
-    test_determinism();
-    test_deposits();
-    test_relations();
-    test_worldgen();
-    test_worldgen_validation_catches_bad();
-    test_seed_system();
-    test_extraction();
-    test_processing();
-    test_fracture();
-    test_budgets_clock_thermal();
-    test_composition();
-    test_wielding();
-    test_geometry();
-    test_binding_types();
-    test_cognition();
-    test_phase5_needs_cognition();
-    test_phase1_audit();
-    test_phase2_complete();
-    test_phase2_placer();
-    test_phase3_complete();
-    test_phase6_discovery();
-    test_phase6_completion();
-    test_phase6_selfdefence();
-    test_phase7_biology();
-    test_phase8_social();
-    test_phase9_world();
-    test_fruit_cycle();
-    test_seed_bank();
-    test_edge_influx();
-    test_memory_engram();
-    test_cognitive_aptitudes();
-    test_attachment_and_parental_care();
-    test_primitive_social_psychology();
 
-    test_anatomical_trauma_and_bleeding();
-    test_lumen_mechanics_and_organ_coupling();
-    test_thermoregulation_immunity_neoplasm_and_epidemiology();
-    test_zoonosis_sterilization_and_burial();
-    test_plant_blight_monoculture_and_soil_cleansing();
-    test_vector_ecology_selection_and_herd_immunity();
-    test_causal_language_dialect_drift_and_inscriptions();
-    test_causal_language_syntax_rosetta_and_inscriptions();
-    test_infection_and_primitive_medicine();
-    test_neuro_psychopathology();
-    test_phase9_autonomous_civilization();
+// ================= Phase 12.2: inductive economy ==============================
+static EntityId econ_person(World& w, Vec2 pos, std::int64_t hunger = 100,
+                            std::int64_t motor = 1000,
+                            std::int64_t horizon = 2) {
+    EntityId id = mk_person(w, pos);
+    Entity* e = w.find(id);
+    tseti(*e, w, "metabolism", 50);
+    tseti(*e, w, "hunger", hunger);
+    tseti(*e, w, "sight_range", 800);
+    tseti(*e, w, "reach", 300);
+    tseti(*e, w, "communicate_range", 500);
+    tseti(*e, w, "mind_motor_precision", motor);
+    tseti(*e, w, "mind_plan_horizon", horizon);
+    tseti(*e, w, "trade_reputation", 1000);
+    tseti(*e, w, "credit_term_ticks", 200);
+    AgentMind& m = w.mind(id);
+    for (const char* v : {"take","steal","trade","repay","share"})
+        m.known_actions.insert(v);
+    return id;
+}
+
+static EntityId mk_goods(World& w, const char* mat, std::int64_t qty,
+                         Vec2 pos, std::int64_t holder = 0) {
+    PropertyBag b;
+    const PropId pq = tpid(w, "quantity");
+    const PropId pp = tpid(w, "possessed_by");
+    if (pq != kNoProp) b.set(pq, Value::integer(qty));
+    if (pp != kNoProp && holder != 0)
+        b.set(pp, Value::integer(holder));
+    return w.create_entity("goods", w.materials.id_of(mat), pos, b);
+}
+
+static InteractionResult econ_act(World& w, EntityId actor,
+                                  std::vector<EntityId> targets,
+                                  const char* action,
+                                  const std::string& note = "") {
+    InteractionContext c;
+    c.actor = actor; c.targets = std::move(targets);
+    c.parameters.action = action; c.parameters.note = note;
+    c.parameters.ticks = 1;
+    return w.interact(c);
+}
+
+static std::int64_t econ_rep(World& w, EntityId a) {
+    const Entity* e = w.find(a);
+    return e ? w.prop_int(*e, tpid(w, "trade_reputation"), 1000) : -1;
+}
+
+static void test_inductive_economy_currency_inflation_and_credit() {
+    const MaterialId SALT = 0, BERRY = 0, GRANITE = 0; (void)SALT;(void)BERRY;(void)GRANITE;
+
+    // ---- A+B: ownership, witnessed vs silent theft, subjective valuation --
+    {
+        World w(301, "data");
+        const EntityId owner = econ_person(w, {0, 0});
+        const EntityId thief = econ_person(w, {10, 0});
+        const EntityId witness = econ_person(w, {15, 0});
+        const EntityId loner  = econ_person(w, {5000, 5000});
+        const EntityId far_holder = mk_person(w, {4995, 4995});  // no mind: invisible to witness scan
+        const EntityId item = mk_goods(w, "copper_metal", 5, {12, 0});
+        const EntityId far_item = mk_goods(w, "copper_metal", 5, {4990, 4990},
+                                           far_holder);
+        w.mind(owner); w.mind(thief); w.mind(witness); w.mind(loner);
+
+        // claim -> World-Truth possession + owner conviction
+        CHECK(econ_act(w, owner, {item}, "take").completed);
+        CHECK(tint(*w.find(item), w, "possessed_by") ==
+              static_cast<std::int64_t>(owner));
+        const Belief* ob = w.find_mind(owner)
+            ->find_belief("owns:" + std::to_string(item));
+        CHECK(ob && ob->confidence >= 900);
+        // witness forms a weaker "X owns it" belief after perceiving
+        perceive(w, witness);
+        CHECK(w.find_mind(witness)->find_belief(
+            "owns:" + std::to_string(item) + ":" +
+            std::to_string(owner)) != nullptr);
+
+        // witnessed steal: reputation hit, no exposure flag
+        CHECK(econ_act(w, thief, {item}, "steal").completed);
+        CHECK(tint(*w.find(item), w, "possessed_by") ==
+              static_cast<std::int64_t>(thief));
+        CHECK(tint(*w.find(item), w, "theft_flag") == 0);
+        CHECK(econ_rep(w, thief) <= 800);
+
+        // silent steal: flag armed, reputation untouched
+        CHECK(econ_act(w, loner, {far_item}, "steal").completed);
+        CHECK(tint(*w.find(far_item), w, "theft_flag") > 0);
+        CHECK(econ_rep(w, loner) == 1000);
+
+        // marginal valuation: hunger raises food's use value; thin
+        // perceived supply raises exchange value — no price table involved
+        const MaterialId BERRY = w.materials.id_of("wild_berries");
+        const EntityId hungry = econ_person(w, {30, 0}, 950);
+        const EntityId full   = econ_person(w, {35, 0}, 50);
+        w.mind(hungry); w.mind(full);
+        CHECK(econ_total_value(w, hungry, BERRY) >
+              econ_total_value(w, full, BERRY));
+        AgentMind& fm = w.mind(full);
+        fm.belief("pa:" + std::to_string(BERRY)).confidence = 150;
+        const std::int64_t v_thin = econ_exchange_value(w, full, BERRY);
+        fm.belief("pa:" + std::to_string(BERRY)).confidence = 950;
+        const std::int64_t v_glut = econ_exchange_value(w, full, BERRY);
+        CHECK(v_thin > v_glut);
+        // required-qty pricing is symmetric and positive
+        const std::int64_t req = econ_required_qty(w, full, BERRY, 10,
+                                                 w.materials.id_of("salt"));
+        CHECK(req > 0);
+    }
+
+    // ---- C+D+E: currency convergence, inflation, comparative advantage ----
+    {
+        World w(302, "data");
+        // speech community: vocal sapients + one verified discovery -> lang
+        const EntityId a = econ_person(w, {0, 0});
+        const EntityId b = econ_person(w, {20, 0});
+        lang_person(w, a, "person", 500, 2);
+        lang_person(w, b, "person", 500, 2);
+        w.mind(a).discoveries["m"] = mk_record("m", DiscoveryStatus::Verified);
+        w.advance_ticks_for_test(1);   // language_tick coins the registry
+        const MaterialId SALT = w.materials.id_of("salt");
+        const MaterialId BERRY = w.materials.id_of("wild_berries");
+        const MaterialId STONE = w.materials.id_of("granite");
+
+        // salt stack for A, berry stack for B
+        mk_goods(w, "salt", 300, {2, 0}, a);
+        mk_goods(w, "wild_berries", 400, {18, 0}, b);
+        mk_goods(w, "granite", 40, {25, 0}, b);
+
+        // comparative advantage: precision craftsman vs plain worker
+        const EntityId smith = econ_person(w, {40, 0}, 100, 2200, 2);
+        const EntityId hand  = econ_person(w, {45, 0}, 100, 400, 5);
+        InteractionContext cx; cx.actor = smith;
+        cx.parameters.action = "combine";
+        InteractionContext cy; cy.actor = hand;
+        cy.parameters.action = "combine";
+        InteractionContext cd; cd.actor = hand;
+        cd.parameters.action = "dig";
+        CHECK(econ_aptitude_bonus(w, smith, w.mind(smith), cx) >
+              econ_aptitude_bonus(w, hand, w.mind(hand), cx));
+        CHECK(econ_aptitude_bonus(w, hand, w.mind(hand), cd) > 0);  // horizon
+
+        // currency: ~20 spot trades, B always receives salt as payment
+        // price: salt is worth more per unit — berries per salt computed
+        // from each side's own subjective values
+        int completed_pairs = 0;
+        for (int i = 0; i < 30; ++i) {
+            // prices are recomputed from CURRENT subjective values every
+            // round — consensus growth itself inflates the money's price
+            const std::string note_ab = "give:salt:5|get:wild_berries:" +
+                std::to_string(std::max<std::int64_t>(1,
+                    econ_required_qty(w, a, SALT, 5, BERRY)));
+            const std::string note_ba = "give:wild_berries:10|get:salt:" +
+                std::to_string(std::max<std::int64_t>(1,
+                    econ_required_qty(w, b, BERRY, 10, SALT)));
+            InteractionResult r1 = econ_act(w, a, {b}, "trade", note_ab);
+            if (!r1.completed) break;
+            InteractionResult r2 = econ_act(w, b, {a}, "trade", note_ba);
+            if (!r2.completed) break;
+            ++completed_pairs;
+        }
+        CHECK(completed_pairs >= 12);
+        const std::int64_t mc_salt = econ_consensus(w, a, SALT);
+        const std::int64_t mc_berry = econ_consensus(w, a, BERRY);
+        CHECK(mc_salt >= 700);          // converged to common money
+        CHECK(mc_salt > mc_berry);      // perishables never monetize
+        CHECK(mc_salt > econ_consensus(w, a, STONE)); // granite too heavy
+
+        // inflation: flood the community's sight with salt -> perceived
+        // abundance spikes -> salt's exchange value collapses -> more salt
+        // units needed per berry
+        const std::int64_t v_salt_pre = econ_exchange_value(w, a, SALT);
+        const std::int64_t salt_for_berry_pre =
+            econ_required_qty(w, a, BERRY, 20, SALT);
+        for (int i = 0; i < 30; ++i)
+            mk_goods(w, "salt", 10, {static_cast<std::int32_t>(i * 3),
+                                     static_cast<std::int32_t>(i % 7)});
+        perceive(w, a); perceive(w, a); perceive(w, a);
+        const std::int64_t v_salt_post = econ_exchange_value(w, a, SALT);
+        const std::int64_t salt_for_berry_post =
+            econ_required_qty(w, a, BERRY, 20, SALT);
+        CHECK(v_salt_post < v_salt_pre);
+        CHECK(salt_for_berry_post > salt_for_berry_pre);
+
+        // ---- F: credit, contract, default ----------------------------------
+        const EntityId debtor = econ_person(w, {60, 0});
+        const EntityId cred   = econ_person(w, {65, 0});
+        mk_goods(w, "salt", 80, {62, 0}, cred);
+        lang_person(w, debtor, "person", 500, 2);
+        lang_person(w, cred, "person", 500, 2);
+        w.advance_ticks_for_test(1);
+        // credit purchase: debtor receives salt now, owes value later.
+        // give-side qty = berries whose value covers the salt leg.
+        const std::int64_t bqty = std::max<std::int64_t>(1,
+            econ_required_qty(w, debtor, SALT, 5, BERRY));
+        InteractionResult cr = econ_act(w, debtor, {cred}, "trade",
+            "give:wild_berries:" + std::to_string(bqty) +
+            "|get:salt:5|defer|contract");
+        CHECK(cr.completed);
+        EntityId debt = kNoEntity; std::int64_t dval = 0, ddue = 0;
+        for (const auto& ep : w.entities) {
+            if (!ep->alive || ep->kind_name != "debt_obligation") continue;
+            if (tint(*ep, w, "debtor_id") == static_cast<std::int64_t>(debtor)) {
+                debt = ep->id;
+                dval = tint(*ep, w, "debt_value");
+                ddue = tint(*ep, w, "due_tick");
+            }
+        }
+        CHECK(debt != kNoEntity);
+        CHECK(dval > 0);
+        CHECK(ddue > static_cast<std::int64_t>(w.clock_.tick()));
+        // written contract spawned for literate parties
+        bool saw_contract = false;
+        for (const auto& ep : w.entities)
+            if (ep->alive && ep->kind_name == "inscription" &&
+                tint(*ep, w, "inscription_author") ==
+                    static_cast<std::int64_t>(debtor)) saw_contract = true;
+        CHECK(saw_contract);
+        // repay on time: hand debtor a salt stack covering the debt
+        const std::int64_t need_qty = std::max<std::int64_t>(1,
+            dval / std::max<std::int64_t>(1,
+                econ_total_value(w, debtor, SALT)) + 2);
+        mk_goods(w, "salt", need_qty + 5, {64, 0}, debtor);
+        const std::int64_t rep_pre = econ_rep(w, debtor);
+        CHECK(econ_act(w, debtor, {cred}, "repay",
+                       "give:salt:" + std::to_string(need_qty)).completed);
+        CHECK(tint(*w.find(debt), w, "debt_status") == 1);
+        CHECK(econ_rep(w, debtor) > rep_pre);
+
+        // default: short-term debtor who never pays -> reputation collapse
+        const EntityId deadbeat = econ_person(w, {80, 0});
+        lang_person(w, deadbeat, "person", 500, 2);   // shares the money consensus
+        w.advance_ticks_for_test(1);
+        tseti(*w.find(deadbeat), w, "credit_term_ticks", 5);
+        mk_goods(w, "salt", 50, {82, 0}, cred);
+        const std::int64_t dqty = std::max<std::int64_t>(1,
+            econ_required_qty(w, deadbeat, SALT, 3, BERRY));
+        CHECK(econ_act(w, deadbeat, {cred}, "trade",
+            "give:wild_berries:" + std::to_string(dqty) +
+            "|get:salt:3|defer").completed);
+        w.advance_ticks_for_test(30);   // past due -> econ_drift defaults
+        bool saw_default = false;
+        for (const auto& ep : w.entities)
+            if (ep->alive && ep->kind_name == "debt_obligation" &&
+                tint(*ep, w, "debtor_id") ==
+                    static_cast<std::int64_t>(deadbeat) &&
+                tint(*ep, w, "debt_status") == 2) saw_default = true;
+        CHECK(saw_default);
+        CHECK(econ_rep(w, deadbeat) < 400);
+        // credit freeze: the defaulter can no longer buy on credit
+        InteractionResult denied = econ_act(w, deadbeat, {cred}, "trade",
+            "give:wild_berries:" + std::to_string(dqty) +
+            "|get:salt:3|defer");
+        CHECK(!denied.completed);
+    }
+
+    // ---- G: LOD invariance + save/load --------------------------------------
+    {
+        auto build = [](World& w) {
+            const EntityId a = econ_person(w, {0, 0});
+            const EntityId b = econ_person(w, {30, 0});
+            lang_person(w, a, "person", 500, 2);
+            w.mind(a).discoveries["m"] =
+                mk_record("m", DiscoveryStatus::Verified);
+            w.advance_ticks_for_test(1);
+            const EntityId it = mk_goods(w, "salt", 10, {5, 0}, a);
+            mk_goods(w, "wild_berries", 50, {28, 0}, b);
+            // an armed theft flag mid-window + an open obligation
+            tseti(*w.find(it), w, "theft_flag", 120);
+            PropertyBag db;
+            db.set(tpid(w, "debt_value"), Value::integer(500));
+            db.set(tpid(w, "due_tick"), Value::integer(100000));
+            db.set(tpid(w, "debtor_id"), Value::integer(
+                static_cast<std::int64_t>(b)));
+            db.set(tpid(w, "creditor_id"), Value::integer(
+                static_cast<std::int64_t>(a)));
+            db.set(tpid(w, "debt_status"), Value::integer(0));
+            w.create_entity("debt_obligation", kNoMaterial, {10, 0}, db);
+            return it;
+        };
+        World wt(303, "data"), wb(303, "data");
+        const EntityId it_t = build(wt);
+        const EntityId it_b = build(wb);
+        (void)it_b;
+        for (int i = 0; i < 200; ++i) wt.advance_ticks_for_test(1);
+        wb.advance_ticks_for_test(200);
+        auto snap = [&](World& w, EntityId it) {
+            std::vector<std::int64_t> v;
+            v.push_back(tint(*w.find(it), w, "possession_ticks"));
+            v.push_back(tint(*w.find(it), w, "theft_flag"));
+            for (const auto& ep : w.entities)
+                if (ep->alive && ep->kind_name == "debt_obligation") {
+                    v.push_back(tint(*ep, w, "debt_status"));
+                    v.push_back(tint(*ep, w, "debt_value"));
+                }
+            for (const auto& ep : w.entities)
+                if (ep->alive && ep->kind_name == "language")
+                    v.push_back(tint(*ep, w, "dialect_drift_accum"));
+            return v;
+        };
+        CHECK(snap(wt, it_t) == snap(wb, it_b));
+
+        // save/load roundtrip keeps the whole economy state
+        const std::uint64_t h = wt.state_hash();
+        CHECK(wt.save("/tmp/simlab_econ_save.bin"));
+        World wl(303, "data");
+        CHECK(wl.load("/tmp/simlab_econ_save.bin"));
+        CHECK(wl.state_hash() == h);
+    }
+}
+
+
+// ================= Phase 12.3: political & legal base ==========================
+static void test_political_legal_base_core_norms_authority_and_revolt() {
+    // ---- A+B: emergent norms, codified law, deference network -------------
+    {
+        World w(401, "data");
+        // speech community: everyone vocal -> one language_id
+        const EntityId L  = econ_person(w, {0, 0});
+        const EntityId M1 = econ_person(w, {30, 0});
+        const EntityId M2 = econ_person(w, {35, 0});
+        const EntityId O  = econ_person(w, {10, 0});
+        const EntityId T  = econ_person(w, {15, 0});
+        for (EntityId id : {L, M1, M2, O, T})
+            lang_person(w, id, "person", 500, 2);
+        tseti(*w.find(L), w, "social_legitimacy", 800);
+        tseti(*w.find(M1), w, "mind_empathy_coupling", 1500);
+        tseti(*w.find(M2), w, "mind_empathy_coupling", 1500);
+        w.mind(L).discoveries["m"] = mk_record("m", DiscoveryStatus::Verified);
+        w.advance_ticks_for_test(1);   // language entity + language_id
+
+        // two witnessed thefts -> communal norm_aversion("steal") >= 600
+        const EntityId it1 = mk_goods(w, "copper_metal", 5, {12, 0}, O);
+        const EntityId it2 = mk_goods(w, "copper_metal", 5, {13, 0}, O);
+        CHECK(econ_act(w, T, {it1}, "steal").completed);
+        CHECK(econ_act(w, T, {it2}, "steal").completed);
+        CHECK(pol_norm_aversion(w, M1, "steal") >= 600);
+        CHECK(pol_norm_aversion(w, M2, "steal") >= 600);
+
+        // deference: after one political cadence everyone drifts to L
+        w.advance_ticks_for_test(250);
+        const Belief* d1 = w.find_mind(M1)->find_belief(
+            "defer_to:" + std::to_string(
+                static_cast<std::uint64_t>(L)));
+        CHECK(d1 && d1->confidence >= 400);
+        CHECK(pol_holds_mandate(w, L));
+        // a fearful mind (low empathy) weights coercion over legitimacy:
+        // the strong bully with a hard tool wins their allegiance instead
+        const EntityId B  = econ_person(w, {60, 0});
+        const EntityId F  = econ_person(w, {65, 0});
+        lang_person(w, B, "person", 500, 2);
+        lang_person(w, F, "person", 500, 2);
+        tseti(*w.find(F), w, "mind_empathy_coupling", 0);   // pure fear
+        tseti(*w.find(B), w, "integrity", 1000);
+        tseti(*w.find(B), w, "social_legitimacy", 500);
+        const EntityId club = mk_goods(w, "obsidian", 1, {61, 0});
+        const EntityId club2 = mk_goods(w, "obsidian", 1, {62, 0});
+        w.relate(B, "wielding", club);
+        w.relate(B, "wielding", club2);
+        w.advance_ticks_for_test(250);
+        bool f_to_bully = false;
+        for (const auto& [k, b] : w.find_mind(F)->beliefs)
+            if (k.rfind("defer_to:", 0) == 0 &&
+                b.confidence >= 400 &&
+                k == "defer_to:" + std::to_string(
+                    static_cast<std::uint64_t>(B))) f_to_bully = true;
+        CHECK(f_to_bully);
+
+        // codified law: legitimate abstractionist carves the dominant taboo
+        const EntityId rock = w.create_entity("rock",
+            w.materials.id_of("stone"), {20, 5}, PropertyBag{});
+        tseti(*w.find(L), w, "mind_abstraction_gain", 1500);
+        tseti(*w.find(L), w, "hardness", 900);
+        InteractionResult er = econ_act(w, L, {rock}, "engrave");
+        CHECK(er.completed);
+        EntityId law_insc = kNoEntity;
+        // law_action is a TEXT prop — read via prop_of
+        for (EntityId sid : er.spawned) {
+            const Entity* se = w.find(sid);
+            if (!se || se->kind_name != "inscription") continue;
+            const PropId pla = tpid(w, "law_action");
+            const Value* v = pla != kNoProp ? se->prop(w, pla) : nullptr;
+            if (v && v->type == ValType::Text && v->s == "steal")
+                law_insc = sid;
+        }
+        CHECK(law_insc != kNoEntity);
+
+        // a newcomer who reads the law stone inherits the taboo
+        const EntityId N = econ_person(w, {25, 0});
+        lang_person(w, N, "person", 500, 2);
+        w.advance_ticks_for_test(1);
+        const Belief* nb0 = w.find_mind(N)->find_belief(
+            "norm_aversion:steal");
+        CHECK(!nb0 || nb0->confidence < 600);            // naive before
+        CHECK(econ_act(w, N, {rock}, "read").completed);
+        const Belief* nb1 = w.find_mind(N)->find_belief(
+            "norm_aversion:steal");
+        CHECK(nb1 && nb1->confidence >= 600);
+    }
+
+    // ---- C+D: adjudication, restitution, ostracism --------------------------
+    {
+        World w(402, "data");
+        const EntityId L  = econ_person(w, {0, 0});
+        const EntityId M1 = econ_person(w, {30, 0});
+        const EntityId M2 = econ_person(w, {35, 0});
+        const EntityId O  = econ_person(w, {10, 0});
+        const EntityId T  = econ_person(w, {15, 0});
+        for (EntityId id : {L, M1, M2, O, T})
+            lang_person(w, id, "person", 500, 2);
+        tseti(*w.find(L), w, "social_legitimacy", 800);
+        w.advance_ticks_for_test(1);
+        w.advance_ticks_for_test(250);   // defer network forms -> L mandated
+
+        // witnessed theft leaves contested evidence for the arbiter —
+        // the owner claims it openly first so bystanders record "O owns it"
+        const EntityId it = mk_goods(w, "copper_metal", 5, {12, 0});
+        CHECK(econ_act(w, O, {it}, "take").completed);
+        CHECK(econ_act(w, T, {it}, "steal").completed);
+        const std::int64_t leg_l0 = tint(*w.find(L), w, "social_legitimacy", 500);
+        const std::int64_t leg_t0 = tint(*w.find(T), w, "social_legitimacy", 500);
+        CHECK(econ_act(w, L, {T}, "adjudicate").completed);
+        CHECK(tint(*w.find(it), w, "possessed_by") ==
+              static_cast<std::int64_t>(O));       // restitution
+        CHECK(tint(*w.find(L), w, "social_legitimacy", 500) > leg_l0);
+        CHECK(tint(*w.find(T), w, "social_legitimacy", 500) < leg_t0);
+
+        // repeat offender with a defaulted debt and nothing to restore
+        // -> collective outlaw; the community then refuses them outright
+        const EntityId R = econ_person(w, {50, 0});
+        lang_person(w, R, "person", 500, 2);
+        PropertyBag db;
+        db.set(tpid(w, "debt_value"), Value::integer(100));
+        db.set(tpid(w, "due_tick"), Value::integer(1));
+        db.set(tpid(w, "debtor_id"), Value::integer(
+            static_cast<std::int64_t>(R)));
+        db.set(tpid(w, "creditor_id"), Value::integer(
+            static_cast<std::int64_t>(L)));
+        db.set(tpid(w, "debt_status"), Value::integer(2));   // already defaulted
+        w.create_entity("debt_obligation", kNoMaterial, {51, 0}, db);
+        w.advance_ticks_for_test(1);
+        CHECK(econ_act(w, L, {R}, "adjudicate").completed);
+        CHECK(pol_ostracism(w, M1, R) >= 500);
+        mk_goods(w, "salt", 20, {52, 0}, M1);
+        InteractionResult tr = econ_act(w, M1, {R}, "trade",
+            "give:salt:2|get:wild_berries:5");
+        CHECK(!tr.completed);                       // ostracized: no trade
+        tseti(*w.find(M1), w, "quantity", 50);
+        tseti(*w.find(R), w, "quantity", 50);
+        InteractionResult sh = econ_act(w, M1, {R}, "share");
+        CHECK(!sh.completed);                       // ostracized: no share
+    }
+
+    // ---- E+F: tribute, scarcity relief, tyranny and revolt ------------------
+    {
+        World w(403, "data");
+        const EntityId L  = econ_person(w, {0, 0});
+        const EntityId M1 = econ_person(w, {30, 0});
+        const EntityId M2 = econ_person(w, {35, 0});
+        for (EntityId id : {L, M1, M2})
+            lang_person(w, id, "person", 500, 2);
+        tseti(*w.find(L), w, "social_legitimacy", 800);
+        w.advance_ticks_for_test(1);
+        w.advance_ticks_for_test(250);   // L mandated
+        // tribute flows along allegiance into the public pool
+        mk_goods(w, "salt", 30, {28, 0}, M1);
+        const std::int64_t leg_l0 = tint(*w.find(L), w, "social_legitimacy", 500);
+        CHECK(econ_act(w, M1, {L}, "tribute", "salt:5").completed);
+        CHECK(tint(*w.find(L), w, "public_pool") > 0);
+        CHECK(tint(*w.find(L), w, "social_legitimacy", 500) > leg_l0);
+
+        // scarcity relief: the mandated leader shares the pool to the
+        // hungry -> legitimacy soars, pool drains, relief stamped
+        tseti(*w.find(M2), w, "quantity", 50);
+        tseti(*w.find(M2), w, "hunger", 800);
+        tseti(*w.find(L), w, "quantity", 50);
+        tseti(*w.find(L), w, "public_pool", 500);
+        w.mind(M2).belief("grievance").confidence = 400;
+        const std::int64_t leg_pre = tint(*w.find(L), w, "social_legitimacy", 500);
+        CHECK(econ_act(w, L, {M2}, "share").completed);
+        CHECK(tint(*w.find(L), w, "public_pool") <= 400);
+        CHECK(tint(*w.find(L), w, "social_legitimacy", 500) > leg_pre);
+        CHECK(tint(*w.find(L), w, "last_relief_tick") > 0);
+        CHECK(tint(*w.find(M2), w, "hunger") < 800);
+        const Belief* g2 = w.find_mind(M2)->find_belief("grievance");
+        CHECK(g2 && g2->confidence == 0);
+    }
+
+    // ---- F2: tyranny — hoarded tribute + famine -> emergent revolt ---------
+    {
+        World w(404, "data");
+        const EntityId Y  = econ_person(w, {0, 0});
+        const EntityId R2 = econ_person(w, {40, 0});
+        const EntityId M1 = econ_person(w, {30, 0});
+        const EntityId M2 = econ_person(w, {35, 0});
+        for (EntityId id : {Y, R2, M1, M2})
+            lang_person(w, id, "person", 500, 2);
+        tseti(*w.find(Y), w, "social_legitimacy", 950);
+        tseti(*w.find(R2), w, "social_legitimacy", 900);
+        w.advance_ticks_for_test(1);
+        w.advance_ticks_for_test(250);   // members defer to Y (950 > 900)
+        // the tyrant sits on a hoarded pool while members see thin supplies
+        tseti(*w.find(Y), w, "public_pool", 5000);
+        const MaterialId BERRY = w.materials.id_of("wild_berries");
+        for (EntityId id : {M1, M2})
+            w.mind(id).belief("pa:" + std::to_string(BERRY))
+                .confidence = 100;                    // felt scarcity
+        // ~26 qualifying fires: grievance crosses 700, revolt cycles bleed
+        // the tyrant's legitimacy ~50 per uprising until the rival's
+        // 900 legitimacy finally wins the community's allegiance.
+        // Chunked advances keep perceive()-driven abundance beliefs on
+        // the same cadence as the ticked reference path.
+        for(int i = 0; i < 6; ++i) w.advance_ticks_for_test(1000);
+        // revolt: allegiance withdrawn, mandate migrates to the rival,
+        // and the tyrant's legitimacy has been bled by the uprising
+        bool m1_to_rival = false, m1_to_y = false;
+        for (const auto& [k, b] : w.find_mind(M1)->beliefs) {
+            if (k.rfind("defer_to:", 0) != 0 || b.confidence < 400)
+                continue;
+            if (k == "defer_to:" + std::to_string(
+                    static_cast<std::uint64_t>(R2))) m1_to_rival = true;
+            if (k == "defer_to:" + std::to_string(
+                    static_cast<std::uint64_t>(Y))) m1_to_y = true;
+        }
+        CHECK(m1_to_rival);
+        CHECK(!m1_to_y);
+        CHECK(tint(*w.find(Y), w, "social_legitimacy", 950) < 900);
+        CHECK(pol_grievance(w.find_mind(M1)) < 700 ||
+              !w.find_mind(M1)->find_belief(
+                  "defer_to:" + std::to_string(
+                      static_cast<std::uint64_t>(Y))));
+    }
+
+    // ---- G: LOD invariance + save/load ---------------------------------------
+    {
+        auto build = [](World& w) {
+            const EntityId a = econ_person(w, {0, 0});
+            const EntityId b = econ_person(w, {30, 0});
+            lang_person(w, a, "person", 500, 2);
+            lang_person(w, b, "person", 500, 2);
+            w.advance_ticks_for_test(1);
+            w.advance_ticks_for_test(250);   // defer network + a fire
+            tseti(*w.find(a), w, "social_legitimacy", 800);
+            tseti(*w.find(a), w, "public_pool", 700);
+            // mid-period accumulator + open grievance + communal ledgers
+            w.mind(a).political_accum = 150;
+            w.mind(b).belief("grievance").confidence = 300;
+            // seed communal tables directly (as prior events would have)
+            EntityId comm = pol_community_of(w, a);
+            CHECK(comm != kNoEntity);
+            Entity* ce = w.find(comm);   // find() non-const on World&
+            (void)ce;
+            const PropId p_nt = tpid(w, "norm_table");
+            const PropId p_ot = tpid(w, "ostracism_table");
+            if (p_nt != kNoProp)
+                ce->props.set(p_nt, Value::text("steal:38400"));
+            if (p_ot != kNoProp)
+                ce->props.set(p_ot, Value::text("777:32000"));
+            return std::pair<EntityId, EntityId>{a, b};
+        };
+        World wt(405, "data"), wb(405, "data");
+        const auto [a_t, b_t] = build(wt);
+        const auto [a_b, b_b] = build(wb);
+        for (int i = 0; i < 450; ++i) wt.advance_ticks_for_test(1);
+        wb.advance_ticks_for_test(450);
+        auto snap = [&](World& w, EntityId a, EntityId b) {
+            std::vector<std::string> v;
+            v.push_back(std::to_string(w.find_mind(a)->political_accum));
+            v.push_back(std::to_string(w.find_mind(b)->political_accum));
+            for (const auto& [k, bb] : w.find_mind(b)->beliefs)
+                if (k == "grievance" || k.rfind("defer_to:", 0) == 0)
+                    v.push_back(k + "=" + std::to_string(bb.confidence));
+            for (const auto& ep : w.entities)
+                if (ep->alive && ep->kind_name == "language") {
+                    const PropId p_nt = tpid(w, "norm_table");
+                    const PropId p_ot = tpid(w, "ostracism_table");
+                    const Value* nv = p_nt != kNoProp
+                        ? ep->prop(w, p_nt) : nullptr;
+                    const Value* ov = p_ot != kNoProp
+                        ? ep->prop(w, p_ot) : nullptr;
+                    v.push_back(nv && nv->type == ValType::Text
+                        ? nv->s : "-");
+                    v.push_back(ov && ov->type == ValType::Text
+                        ? ov->s : "-");
+                }
+            v.push_back(std::to_string(
+                tint(*w.find(a), w, "social_legitimacy", 500)));
+            v.push_back(std::to_string(
+                tint(*w.find(a), w, "public_pool")));
+            return v;
+        };
+        CHECK(snap(wt, a_t, b_t) == snap(wb, a_b, b_b));
+
+        const std::uint64_t h = wt.state_hash();
+        CHECK(wt.save("/tmp/simlab_pol_save.bin"));
+        World wl(405, "data");
+        CHECK(wl.load("/tmp/simlab_pol_save.bin"));
+        CHECK(wl.state_hash() == h);
+    }
+}
+
+
+// ================= Phase 12.4: architecture & settlement =====================
+static InteractionResult arch_act(World& w, EntityId actor,
+                                  std::vector<EntityId> targets,
+                                  const char* action,
+                                  const std::string& note = "") {
+    InteractionContext c;
+    c.actor = actor; c.targets = std::move(targets);
+    c.parameters.action = action; c.parameters.note = note;
+    c.parameters.ticks = 1;
+    return w.interact(c);
+}
+
+static std::string ttext(Entity& e, World& w, const char* n,
+                         const char* fb = "") {
+    const PropId p = tpid(w, n);
+    if (p == kNoProp) return fb;
+    const Value* v = e.props.get(p);
+    return v && v->type == ValType::Text ? v->s : fb;
+}
+
+// structural part: material defaults + per-entity geometry overrides
+static EntityId mk_part(World& w, const char* mat, Vec2 pos,
+                        std::int64_t gt, std::int64_t gl,
+                        std::int64_t gw, std::int64_t gk,
+                        std::int64_t integ = 600) {
+    PropertyBag b;
+    auto si = [&](const char* n, std::int64_t v) {
+        const PropId p = tpid(w, n);
+        if (p != kNoProp) b.set(p, Value::integer(v));
+    };
+    si("geom_type", gt); si("geom_len", gl);
+    si("geom_wid", gw);  si("geom_thk", gk);
+    si("integrity", integ); si("mass", 500);
+    return w.create_entity("goods", w.materials.id_of(mat), pos, b);
+}
+
+// ring of 4 rods + optional centre post + one big roof slab, then enclose
+static EntityId build_enc(World& w, EntityId builder, Vec2 c,
+                          bool centre_post, const char* slab_mat,
+                          std::int64_t slab_span, bool with_slab = true) {
+    std::vector<EntityId> parts;
+    for (Vec2 d : {Vec2{-180,0},{180,0},{0,-180},{0,180}})
+        parts.push_back(mk_part(w, "dry_wood",
+            {c.x + d.x, c.y + d.y}, 1, 400, 80, 80));
+    if (centre_post)
+        parts.push_back(mk_part(w, "dry_wood", c, 1, 300, 80, 80));
+    if (with_slab)
+        parts.push_back(mk_part(w, slab_mat, c, 2,
+                                slab_span, slab_span, 60));
+    arch_act(w, builder, parts, "enclose");
+    EntityId best = kNoEntity; std::int64_t bd = INT64_MAX;
+    for (const auto& ep : w.entities) {
+        const Entity& e = *ep;
+        if (!e.alive || e.kind_name != "enclosure") continue;
+        const std::int64_t dx = e.pos.x - c.x, dy = e.pos.y - c.y;
+        const std::int64_t d2 = dx * dx + dy * dy;
+        if (d2 < bd) { bd = d2; best = e.id; }
+    }
+    return best;
+}
+
+static void test_architectural_base_core_enclosures_ergonomics_and_decay() {
+    // long advances starve default-metabolism actors; test persons idle,
+    // so give them a slow metabolism and deep energy reserves.
+    auto slow = [](World& w, Vec2 pos) {
+        EntityId id = mk_person(w, pos);
+        tseti(*w.find(id), w, "metabolism", 50);
+        tseti(*w.find(id), w, "energy", 1000000);
+        return id;
+    };
+
+    // ============ A: thermal shelter vs exposure ============================
+    {
+        World w(501, "data");
+        WorldGenParams gp; gp.seed = 77; gp.grid_w = 48; gp.grid_h = 48;
+        gp.cell_size = 16;
+        WorldGenerator gen;
+        CHECK(gen.generate(w, gp));
+        // deep-freeze every cell: environment becomes a killing cold
+        for (auto& t : w.terrain.temperature) t = -300;
+        const Vec2 C{400, 400};
+        EntityId builder = slow(w, C);
+        tseti(*w.find(builder), w, "architectural_style_bias", 600); // burrow
+        tseti(*w.find(builder), w, "reach", 400);
+        tseti(*w.find(builder), w, "sight_range", 800);
+        // thermal phenotype: weak thermoregulator tracks the environment
+        for (EntityId id : {builder}) {
+            Entity* e = w.find(id);
+            tseti(*e, w, "normal_body_temp", 370);
+            tseti(*e, w, "thermoreg_gain", 300);
+            tseti(*e, w, "hypothermia_delta", 15);
+            tseti(*e, w, "fever_delta_max", 35);
+            tseti(*e, w, "hyperpyrexia_delta", 45);
+            tseti(*e, w, "body_temp", 370);
+            tseti(*e, w, "temp_accum", 0);
+            tseti(*e, w, "blood_volume", 1000);   // circulatory -> thermoreg runs
+        }
+        const EntityId enc = build_enc(w, builder, C, true,
+                                       "hardwood", 500);
+        CHECK(enc != kNoEntity);
+        Entity* ee = w.find(enc);
+        CHECK(tint(*ee, w, "insulation_factor", 0) > 300);
+        const EntityId inside = slow(w, C);
+        const EntityId outside = slow(w, {700, 400});
+        for (EntityId id : {inside, outside}) {
+            Entity* e = w.find(id);
+            tseti(*e, w, "normal_body_temp", 370);
+            tseti(*e, w, "thermoreg_gain", 300);
+            tseti(*e, w, "hypothermia_delta", 15);
+            tseti(*e, w, "fever_delta_max", 35);
+            tseti(*e, w, "hyperpyrexia_delta", 45);
+            tseti(*e, w, "body_temp", 370);
+            tseti(*e, w, "temp_accum", 0);
+            tseti(*e, w, "blood_volume", 1000);
+        }
+        w.advance_ticks_for_test(200);
+        const std::int64_t tin = tint(*w.find(inside), w, "body_temp", 0);
+        const std::int64_t tout = tint(*w.find(outside), w, "body_temp", 0);
+        CHECK(tin > tout + 200);          // shell warmth is real physics
+        CHECK(tin > 0);                   // sheltered survivor stays warm
+    }
+
+    // ============ B: span physics — roof without a post collapses ==========
+    {
+        World w(502, "data");
+        const Vec2 C{0, 0};
+        EntityId b1 = slow(w, C); tseti(*w.find(b1), w, "reach", 400);
+        EntityId b2 = slow(w, {2000, 0}); tseti(*w.find(b2), w, "reach", 400);
+        // flint slab span_req=500 > flint max_span=150: legal ONLY with a
+        // centre post inside half-span; without it the shell is stillborn
+        const EntityId good = build_enc(w, b1, C, true, "flint", 500);
+        const EntityId bad  = build_enc(w, b2, {2000, 0}, false, "flint", 500);
+        CHECK(good != kNoEntity && bad != kNoEntity);
+        CHECK(tint(*w.find(good), w, "integrity", 0) > 500);
+        CHECK(tint(*w.find(bad), w, "integrity", 0) <= 5);
+        w.advance_ticks_for_test(60);    // unstable span finishes collapsing
+        CHECK(!w.find(bad)->alive);
+        // collapse leaves rubble — World Truth debris at the site
+        bool rubble = false;
+        for (const auto& ep : w.entities)
+            if (ep->alive && ep->kind_name == "rubble") { rubble = true; break; }
+        CHECK(rubble);
+        CHECK(w.find(good)->alive);
+    }
+
+    // ============ C+D: habitability, freeform styles ========================
+    {
+        World w(503, "data");
+        const Vec2 C{0, 0};
+        EntityId bA = slow(w, C); tseti(*w.find(bA), w, "reach", 400);
+        tseti(*w.find(bA), w, "architectural_style_bias", 100);  // radial
+        EntityId bB = slow(w, {3000, 0});
+        tseti(*w.find(bB), w, "reach", 400);
+        tseti(*w.find(bB), w, "architectural_style_bias", 900);  // tower
+        const EntityId eA = build_enc(w, bA, C, true, "flint", 500);
+        const EntityId eB = build_enc(w, bB, {3000, 0}, true, "flint", 500);
+        CHECK(eA != kNoEntity && eB != kNoEntity);
+        CHECK(tint(*w.find(eA), w, "habitable_score", 0) > 400);
+        CHECK(tint(*w.find(eB), w, "habitable_score", 0) > 400);
+        // freeform: different biases -> different emergent form classes,
+        // both physically legitimate
+        const std::string sA = ttext(*w.find(eA), w, "arch_style");
+        const std::string sB = ttext(*w.find(eB), w, "arch_style");
+        CHECK(sA == "radial");
+        CHECK(sB == "tower");
+        CHECK(sA != sB);
+        // every enclosure gets a passage — nobody seals themselves in
+        bool portal = false;
+        for (const auto& ep : w.entities)
+            if (ep->alive && ep->kind_name == "portal") { portal = true; break; }
+        CHECK(portal);
+    }
+
+    // ============ E: stealth bypass vs noise ================================
+    {
+        World w(504, "data");
+        const Vec2 C{0, 0};
+        EntityId owner = slow(w, C);
+        tseti(*w.find(owner), w, "reach", 400);
+        tseti(*w.find(owner), w, "sight_range", 800);
+        const EntityId enc = build_enc(w, owner, C, true, "flint", 500);
+        CHECK(enc != kNoEntity);
+        w.advance_ticks_for_test(2);   // ownership belief settles
+        // quiet professional vs clumsy amateur
+        EntityId pro = slow(w, {400, 0});
+        tseti(*w.find(pro), w, "mind_motor_precision", 1000);
+        tseti(*w.find(pro), w, "mind_theory_of_mind", 1000);
+        tseti(*w.find(pro), w, "reach", 500);
+        EntityId clumsy = slow(w, {420, 0});
+        tseti(*w.find(clumsy), w, "mind_motor_precision", 100);
+        tseti(*w.find(clumsy), w, "mind_theory_of_mind", 100);
+        tseti(*w.find(clumsy), w, "reach", 500);
+        const std::int64_t integ0 = tint(*w.find(enc), w, "integrity", 0);
+        CHECK(arch_act(w, pro, {enc}, "bypass_barrier").completed);
+        CHECK(arch_act(w, clumsy, {enc}, "bypass_barrier").completed);
+        // quiet success grants entry; failure makes noise — shell unscathed
+        CHECK(tint(*w.find(enc), w, "integrity", 0) == integ0);
+        const AgentMind* pm = w.find_mind(pro);
+        CHECK(pm && pm->find_belief("entry_granted:" +
+            std::to_string(static_cast<std::uint64_t>(enc))) != nullptr);
+        // the owner heard the noise
+        const AgentMind* om = w.find_mind(owner);
+        CHECK(om && om->find_belief("alert:" +
+            std::to_string(static_cast<std::uint64_t>(enc))) != nullptr);
+        // trespass: a third party walks into the owned low-barrier shell
+        EntityId lurker = slow(w, {100, 0});
+        tseti(*w.find(lurker), w, "sight_range", 100);
+        (void)w.mind(lurker);          // agents exist once they perceive
+        w.advance_ticks_for_test(3);   // arch_drift scan runs
+        const AgentMind* lm = w.find_mind(lurker);
+        CHECK(lm && lm->find_belief("trespass:" +
+            std::to_string(static_cast<std::uint64_t>(enc))) != nullptr);
+    }
+
+    // ============ F: defensive maze complexity =============================
+    {
+        World w(505, "data");
+        const Vec2 C{0, 0};
+        EntityId baron = slow(w, C);
+        tseti(*w.find(baron), w, "reach", 400);
+        tseti(*w.find(baron), w, "architectural_style_bias", 700);
+        const EntityId outer = build_enc(w, baron, C, true, "flint", 500);
+        CHECK(outer != kNoEntity);
+        // the robbed baron nests a second shell inside the first
+        const EntityId inner = build_enc(w, baron, {60, 0}, true,
+                                       "flint", 500);
+        CHECK(inner != kNoEntity);
+        w.advance_ticks_for_test(2);
+        const std::int64_t cx = arch_complexity(w, inner);
+        CHECK(cx >= 150);             // depth+portals make it a maze
+        // bypass cost scales with maze-ness: more ticks, higher threshold
+        EntityId thief = slow(w, {300, 60});
+        tseti(*w.find(thief), w, "mind_motor_precision", 900);
+        tseti(*w.find(thief), w, "mind_theory_of_mind", 900);
+        tseti(*w.find(thief), w, "reach", 600);
+        InteractionResult br = arch_act(w, thief, {inner}, "bypass_barrier");
+        CHECK(br.completed);
+        CHECK(br.event != kNoEvent);
+    }
+
+    // ============ G: emergent function, no hardcoded labels ================
+    {
+        World w(506, "data");
+        const Vec2 C{0, 0};
+        EntityId smith = slow(w, C);
+        tseti(*w.find(smith), w, "reach", 400);
+        tseti(*w.find(smith), w, "mind_motor_precision", 1000);
+        const EntityId forge = build_enc(w, smith, C, true, "flint", 500);
+        CHECK(forge != kNoEntity);
+        // a hot hearth + ore inside -> the shell reads as a workplace
+        EntityId hearth = mk_part(w, "stone", C, 3, 100, 100, 100);
+        tseti(*w.find(hearth), w, "temperature", 800);
+        EntityId ore = mk_part(w, "iron_ore", {50, 0}, 3, 100, 100, 100);
+        EntityId food = mk_part(w, "wild_berries", {5000, 0}, 3, 50, 50, 50);
+        CHECK(arch_function(w, forge) == "forge");
+        // utility: the smith is pulled to work inside the forge shell
+        CHECK(arch_utility_bonus(w, smith, "combine") > 0);
+        // a second shell stocked with food behind a hard barrier -> vault
+        EntityId baron = slow(w, {5000, 0});
+        tseti(*w.find(baron), w, "reach", 400);
+        const EntityId vault = build_enc(w, baron, {5000, 0}, true,
+                                       "flint", 500);
+        CHECK(vault != kNoEntity);
+        Entity* ve = w.find(vault);
+        tseti(*ve, w, "access_barrier", 800);
+        w.find(baron)->pos = {5600, 0};   // owner steps out: no council
+        EntityId grain = mk_part(w, "wild_berries", {5050, 0}, 3, 50, 50, 50);
+        (void)food; (void)ore; (void)grain;
+        CHECK(arch_function(w, vault) == "vault");
+    }
+
+    // ============ H: weathering, repair, trails =============================
+    {
+        World wA(507, "data"), wB(507, "data");
+        // wood shell weathers fast, stone shell endures — same clock
+        EntityId bA = slow(wA, {0, 0}); tseti(*wA.find(bA), wA, "reach", 400);
+        EntityId bB = slow(wB, {0, 0}); tseti(*wB.find(bB), wB, "reach", 400);
+        const EntityId wood_enc = build_enc(wA, bA, {0, 0}, true,
+                                            "wood_debris", 200);
+        const EntityId stone_enc = build_enc(wB, bB, {0, 0}, true,
+                                             "flint", 500);
+        CHECK(wood_enc != kNoEntity && stone_enc != kNoEntity);
+        // equalize starting integrity so weathering alone differentiates
+        for (auto& [w, enc] : {std::pair{&wA, wood_enc},
+                               std::pair{&wB, stone_enc}}) {
+            Entity* e = w->find(enc);
+            tseti(*e, *w, "integrity", 900);
+            tseti(*e, *w, "decay_accum", 0);
+        }
+        wA.advance_ticks_for_test(800);
+        wB.advance_ticks_for_test(800);
+        const std::int64_t iw = tint(*wA.find(wood_enc), wA, "integrity", 0);
+        const std::int64_t is = tint(*wB.find(stone_enc), wB, "integrity", 0);
+        CHECK(iw < is);               // wood rots, stone stands
+        // owner patches the worn shell back to health
+        tseti(*wA.find(bA), wA, "energy", 100000);   // metabolism drained it
+        std::vector<EntityId> rep{wood_enc,
+            mk_part(wA, "dry_wood", {100, 0}, 3, 100, 100, 100)};
+        CHECK(arch_act(wA, bA, rep, "repair").completed);
+        CHECK(tint(*wA.find(wood_enc), wA, "integrity", 0) > iw);
+        // abandoned shell eventually falls: force it past the threshold
+        Entity* we = wA.find(wood_enc);
+        tseti(*we, wA, "integrity", 30);
+        tseti(*we, wA, "decay_accum", 125000);
+        wA.advance_ticks_for_test(20);
+        CHECK(!we->alive);
+        // trails: repeated footfall compacts the cell underfoot
+        World wC(508, "data");
+        WorldGenParams gp; gp.seed = 9; gp.grid_w = 16; gp.grid_h = 16;
+        gp.cell_size = 16; gp.origin_x = 0; gp.origin_y = 0;
+        WorldGenerator g2; CHECK(g2.generate(wC, gp));
+        EntityId walker = slow(wC, {50, 50});
+        tseti(*wC.find(walker), wC, "speed", 8000);
+        tseti(*wC.find(walker), wC, "energy", 1000000);
+        Vec2 a{50, 50}, b{200, 50};
+        for (int i = 0; i < 6; ++i) {   // one-way: reach the far cell
+            InteractionContext mc; mc.actor = walker;
+            mc.parameters.action = "move"; mc.parameters.ticks = 4;
+            mc.parameters.destination = b;
+            mc.parameters.has_destination = true;
+            wC.interact(mc);
+        }
+        CHECK(wC.terrain.wear_at({150, 50}) > 0);
+        // worn ground is cheaper: identical hop on trail vs fresh ground
+        const std::int64_t e0 = tint(*wC.find(walker), wC, "energy", 0);
+        InteractionContext m1; m1.actor = walker;
+        m1.parameters.action = "move"; m1.parameters.ticks = 4;
+        m1.parameters.destination = {150, 50};
+        m1.parameters.has_destination = true;
+        wC.interact(m1);
+        const std::int64_t worn_cost = e0 - tint(*wC.find(walker), wC, "energy", 0);
+        EntityId fresh = slow(wC, {200, 150});
+        tseti(*wC.find(fresh), wC, "speed", 8000);
+        tseti(*wC.find(fresh), wC, "energy", 1000000);
+        const std::int64_t f0 = tint(*wC.find(fresh), wC, "energy", 0);
+        InteractionContext m2; m2.actor = fresh;
+        m2.parameters.action = "move"; m2.parameters.ticks = 4;
+        m2.parameters.destination = {150, 150};
+        m2.parameters.has_destination = true;
+        wC.interact(m2);
+        const std::int64_t fresh_cost = f0 - tint(*wC.find(fresh), wC, "energy", 0);
+        CHECK(worn_cost > 0);
+        CHECK(worn_cost < fresh_cost);   // trail discounts the step
+    }
+
+    // ============ I: LOD invariance + save roundtrip =========================
+    {
+        auto build_pair = [&](World& w) {
+            EntityId b = slow(w, {0, 0});
+            tseti(*w.find(b), w, "reach", 400);
+            return build_enc(w, b, {0, 0}, true, "flint", 500);
+        };
+        World wA(509, "data"), wB(509, "data");
+        const EntityId eA = build_pair(wA);
+        const EntityId eB = build_pair(wB);
+        CHECK(eA != kNoEntity && eB != kNoEntity);
+        wA.advance_ticks_for_test(1); wB.advance_ticks_for_test(1);
+        // identical wear seed on both worlds via one shared move path
+        World wT1(510, "data"), wT2(510, "data");
+        WorldGenParams gp; gp.seed = 3; gp.grid_w = 16; gp.grid_h = 16;
+        gp.cell_size = 16;
+        WorldGenerator g; CHECK(g.generate(wT1, gp)); CHECK(g.generate(wT2, gp));
+        auto seed_wear = [&](World& w) {
+            EntityId walker = slow(w, {50, 50});
+            tseti(*w.find(walker), w, "speed", 8000);
+            tseti(*w.find(walker), w, "energy", 1000000);
+            for (int i = 0; i < 5; ++i) {
+                InteractionContext mc; mc.actor = walker;
+                mc.parameters.action = "move"; mc.parameters.ticks = 4;
+                mc.parameters.destination = Vec2{200, 50};
+                mc.parameters.has_destination = true;
+                w.interact(mc);
+            }
+        };
+        seed_wear(wT1); seed_wear(wT2);
+        // ticked vs batched: enclosure drift + wear fade must agree exactly
+        for (int i = 0; i < 30; ++i) wT1.advance_ticks_for_test(1);
+        wT2.advance_ticks_for_test(30);
+        // compare every terrain wear cell + enclosure decay state
+        bool wear_eq = true;
+        for (std::size_t i = 0; i < wT1.terrain.traffic_wear.size(); ++i)
+            if (wT1.terrain.traffic_wear[i] != wT2.terrain.traffic_wear[i]) {
+                wear_eq = false; break;
+            }
+        CHECK(wear_eq);
+        // enclosure decay_accum exact under both schedules (worlds wA/wB)
+        wA.advance_ticks_for_test(1);
+        wB.advance_ticks_for_test(1);
+        // (already advanced 1+1 above; compare accumulators directly)
+        CHECK(tint(*wA.find(eA), wA, "decay_accum", -1) ==
+              tint(*wB.find(eB), wB, "decay_accum", -1));
+        // save roundtrip keeps the whole architectural state hashable
+        World wS(511, "data");
+        const EntityId eS = build_pair(wS);
+        CHECK(eS != kNoEntity);
+        wS.advance_ticks_for_test(10);
+        const std::uint64_t h0 = wS.state_hash();
+        const std::string tmp = "/tmp/arch_save.bin";
+        CHECK(wS.save(tmp, nullptr));
+        World wL(511, "data");
+        CHECK(wL.load(tmp, nullptr));
+        CHECK(wL.state_hash() == h0);
+    }
+}
+
+
+// ================= Phase 12.5: Myth, Oral Literature, Ritual & Diplomacy ======
+static void test_myth_oral_literature_rituals_and_diplomacy_base_core() {
+    auto mk_lang = [](World& w, std::int64_t lg) {
+        PropertyBag b;
+        const PropId p = tpid(w, "language_name");
+        if (p != kNoProp) b.set(p, Value::integer(lg));
+        return w.create_entity("language", kNoMaterial, {0, 0}, b);
+    };
+    auto mk_entry = [](World& w, const char* ck, std::int64_t lang,
+                       std::int64_t seed, std::int64_t tc) {
+        PropertyBag b;
+        auto si = [&](const char* n, std::int64_t v) {
+            const PropId p = tpid(w, n);
+            if (p != kNoProp) b.set(p, Value::integer(v));
+        };
+        si("language_id", lang); si("phoneme_seed", seed);
+        si("transmission_count", tc);
+        const PropId pck = tpid(w, "concept_key");
+        if (pck != kNoProp) b.set(pck, Value::text(ck));
+        return w.create_entity("lexical_entry", kNoMaterial, {0, 0}, b);
+    };
+    auto shock = [](World& w, EntityId who, const char* key,
+                    std::int64_t charge) {
+        DiscoveryRecord d = mk_record(key, DiscoveryStatus::Refuted);
+        d.evidence_against = 300;                 // tried, never explained
+        d.engram.emotional_charge = charge;
+        w.mind(who).discoveries[key] = d;
+    };
+    auto concepts = [](World& w) {
+        std::vector<EntityId> out;
+        for (const auto& ep : w.entities)
+            if (ep->alive && ep->kind_name == "semantic_concept" &&
+                !ttext(*ep, w, "sacred_key").empty())
+                out.push_back(ep->id);
+        return out;
+    };
+
+    // ---- 1: causal mythogenesis (trauma -> curse, salvation -> blessing) ----
+    World w(41, "data");
+    EntityId sage = kNoEntity;
+    {
+        sage = mk_person(w, {100, 100});
+        tseti(*w.find(sage), w, "language_id", 77);
+        tseti(*w.find(sage), w, "agency_attribution_bias", 950);
+        tseti(*w.find(sage), w, "metabolism", 50);
+        tseti(*w.find(sage), w, "energy", 900000);
+        shock(w, sage, "method:blight_curse", -1000);   // plague: TRAUMA (< 0)
+        const EntityId healer = mk_person(w, {140, 100});
+        tseti(*w.find(healer), w, "language_id", 77);
+        tseti(*w.find(healer), w, "agency_attribution_bias", 900);
+        tseti(*w.find(healer), w, "metabolism", 50);
+        shock(w, healer, "method:spring_cure", 1000);   // salvation (> 0)
+        const EntityId skeptic = mk_person(w, {180, 100});
+        tseti(*w.find(skeptic), w, "agency_attribution_bias", 200);
+        tseti(*w.find(skeptic), w, "metabolism", 50);
+        shock(w, skeptic, "method:rockfall", -1000);
+        w.advance_ticks_for_test(260);          // >= 2 myth periods
+        const Belief* sb = w.find_mind(sage)->find_belief("sacred:method:blight_curse");
+        CHECK(sb != nullptr && sb->confidence >= 600);
+        CHECK(w.find_mind(skeptic)->find_belief("sacred:method:rockfall") == nullptr);
+        const std::vector<EntityId> cs = concepts(w);
+        CHECK(cs.size() == 2);                  // one per myth, none for the skeptic
+        for (EntityId c : cs) {
+            Entity& ce = *w.find(c);
+            const std::string key = ttext(ce, w, "sacred_key");
+            CHECK(!ttext(ce, w, "sacred_agent").empty());
+            CHECK(!ttext(ce, w, "appeasement_action").empty());
+            if (key == "method:blight_curse")
+                CHECK(ttext(ce, w, "sacred_valence") == "curse");
+            if (key == "method:spring_cure")
+                CHECK(ttext(ce, w, "sacred_valence") == "blessing");
+        }
+        // weak shocks never become myth
+        World wq(42, "data");
+        const EntityId calm = mk_person(wq, {0, 0});
+        tseti(*wq.find(calm), wq, "agency_attribution_bias", 950);
+        tseti(*wq.find(calm), wq, "metabolism", 50);
+        shock(wq, calm, "method:drizzle", -100);
+        wq.advance_ticks_for_test(500);
+        CHECK(concepts(wq).empty());
+    }
+
+    // ---- 1b: consecrated carving turns an enclosure into a Sanctuary ------
+    EntityId shrine = kNoEntity;
+    {
+        PropertyBag eb;
+        auto se = [&](const char* n, std::int64_t v) {
+            const PropId p = tpid(w, n);
+            if (p != kNoProp) eb.set(p, Value::integer(v));
+        };
+        se("footprint_radius", 300); se("integrity", 600); se("access_barrier", 0);
+        shrine = w.create_entity("enclosure", kNoMaterial, {100, 100}, eb);
+        const EntityId stone = w.create_entity("rock", w.materials.id_of("stone"),
+                                               {110, 100}, {});
+        CHECK(arch_function(w, shrine) != "sanctuary");
+        InteractionResult cr = w.interact(mk_ctx(sage, {stone}, "consecrate", 0));
+        CHECK(cr.completed);
+        EntityId carving = kNoEntity;
+        for (EntityId sp : cr.spawned) if (w.find(sp)->kind_name == "inscription") carving = sp;
+        CHECK(carving != kNoEntity);
+        if (carving != kNoEntity) {
+            CHECK(ttext(*w.find(carving), w, "sacred_key") == "method:blight_curse");
+            CHECK(ttext(*w.find(carving), w, "glyph_text").find("->") != std::string::npos);
+        }
+        CHECK(arch_function(w, shrine) == "sanctuary");
+        CHECK(arch_utility_bonus(w, sage, "perform_ritual") > 0);   // the faithful feel the pull
+    }
+
+    // ---- 2: oral literature — retelling crystallizes an epic --------------
+    EntityId epic0 = kNoEntity;
+    {
+        const EntityId poet = mk_person(w, {300, 300});
+        const EntityId hearer = mk_person(w, {310, 300});
+        tseti(*w.find(poet), w, "language_id", 88);
+        tseti(*w.find(hearer), w, "language_id", 88);
+        tseti(*w.find(poet), w, "metabolism", 50);
+        tseti(*w.find(poet), w, "energy", 900000);
+        std::vector<EntityId> ents;
+        for (int i = 0; i < 5; ++i)
+            ents.push_back(mk_entry(w, "epic:blight", 88, 777, 149));
+        epic0 = ents[0];
+        w.mind(poet).belief("lex:" + std::to_string(ents[0])).confidence = 600;
+        w.mind(hearer);
+        CHECK(w.interact(mk_ctx(poet, {hearer}, "communicate", 0)).completed);
+        CHECK(tint(*w.find(ents[0]), w, "transmission_count", 0) == 150);
+        CHECK(tint(*w.find(ents[0]), w, "poetic_cadence", 0) >= 500);   // identical seeds
+        CHECK(ttext(*w.find(ents[0]), w, "oral_genre") == "epic");       // 4 siblings
+        // a chanted epic teaches 3x harder than plain speech (250 -> 750)
+        CHECK(w.find_mind(hearer)->find_belief("lex:" + std::to_string(ents[0])) &&
+              w.find_mind(hearer)->find_belief("lex:" + std::to_string(ents[0]))->confidence >= 750);
+        // reciting a crystallized classic lifts the reciter's standing
+        const std::int64_t leg0 = tint(*w.find(poet), w, "social_legitimacy", 0);
+        CHECK(w.interact(mk_ctx(poet, {hearer}, "communicate", 0)).completed);
+        CHECK(tint(*w.find(poet), w, "social_legitimacy", 0) >= leg0 + 15);
+        // a two-word saying is a proverb, not an epic
+        const EntityId pa = mk_entry(w, "saw:fire_herb", 88, 4242, 149);
+        mk_entry(w, "saw:fire_herb", 88, 4242, 149);
+        w.mind(poet).belief("lex:" + std::to_string(pa)).confidence = 600;
+        CHECK(w.interact(mk_ctx(poet, {hearer}, "communicate", 0)).completed);
+        CHECK(ttext(*w.find(pa), w, "oral_genre") == "proverb");
+        const std::string codex = w.export_lexicon_codex();
+        CHECK(codex.find("EPIC entry") != std::string::npos);
+        CHECK(codex.find("PROVERB entry") != std::string::npos);
+        CHECK(codex.find("concept=epic:blight") != std::string::npos);
+        CHECK(codex.find("raw_phonemes=") != std::string::npos);
+        CHECK(codex.find("chronicle_english=") != std::string::npos);
+        CHECK(codex.find("myth=") != std::string::npos);
+    }
+
+    // ---- 2b: meter resists oblivion (epic vs plain word, no rehearsal) ----
+    {
+        World wm(44, "data");
+        const EntityId bard = mk_person(wm, {0, 0});
+        tseti(*wm.find(bard), wm, "metabolism", 0);
+        const EntityId epic = mk_entry(wm, "tale:flood", 5, 999, 0);
+        const PropId pg = tpid(wm, "oral_genre");
+        wm.find(epic)->props.set(pg, Value::text("epic"));
+        const EntityId plain = mk_entry(wm, "word:pebble", 5, 123, 0);
+        AgentMind& bm = wm.mind(bard);
+        for (EntityId le : {epic, plain}) {
+            Belief& b = bm.belief("lex:" + std::to_string(le));
+            b.confidence = 800; b.last_tick = 0;
+        }
+        wm.advance_ticks_for_test(20000);
+        const std::int64_t ce = wm.find_mind(bard)->find_belief("lex:" + std::to_string(epic))->confidence;
+        const std::int64_t cp = wm.find_mind(bard)->find_belief("lex:" + std::to_string(plain))->confidence;
+        CHECK(ce >= 600);                      // ~150 stale periods x 1
+        CHECK(cp <= 100);                      // ~150 stale periods x 10
+        CHECK(ce > cp);
+    }
+
+    // ---- 3: collective ritual in the Sanctuary — relief + REAL sterilization
+    {
+        const EntityId neighbor = mk_person(w, {120, 100});
+        tseti(*w.find(neighbor), w, "language_id", 77);
+        tseti(*w.find(neighbor), w, "metabolism", 50);
+        w.mind(neighbor).belief("grievance").confidence = 500;
+        const EntityId food = mk_goods(w, "wild_berries", 10, {105, 100}, sage);
+        PropertyBag cb;
+        auto si = [&](const char* n, std::int64_t v) {
+            const PropId p = tpid(w, n);
+            if (p != kNoProp) cb.set(p, Value::integer(v));
+        };
+        si("temperature", 200); si("sterilization_temp", 700);
+        si("strain_ref", 500); si("contamination", 500); si("cooked_state", 0);
+        const EntityId contam = w.create_entity("goods", kNoMaterial, {115, 100}, cb);
+        w.mind(sage).known_actions.insert("heat");
+        const std::int64_t leg0 = tint(*w.find(sage), w, "social_legitimacy", 0);
+        InteractionResult rr = w.interact(mk_ctx(sage, {food}, "perform_ritual", 0));
+        CHECK(rr.completed);
+        CHECK(tint(*w.find(food), w, "quantity", 10) == 0);              // offering burned
+        CHECK(tint(*w.find(contam), w, "strain_ref", 1) == 0);           // pathogen gone
+        CHECK(tint(*w.find(contam), w, "contamination", 1) == 0);
+        CHECK(tint(*w.find(contam), w, "cooked_state", 0) == 1000);
+        CHECK(tint(*w.find(sage), w, "social_legitimacy", 0) >= leg0 + 80);
+        // in the Sanctuary the relief doubles: 500 - (60 + 300/5) = 380
+        const Belief* gb = w.find_mind(neighbor)->find_belief("grievance");
+        CHECK(gb != nullptr && gb->confidence <= 380);
+        // no conviction, no mandate -> no rite
+        const EntityId nobody = mk_person(w, {130, 100});
+        CHECK(!w.interact(mk_ctx(nobody, {food}, "perform_ritual", 0)).completed);
+    }
+
+    // ---- 4+5: envoy gifts raise trust; bilingual Rosetta treaty -----------
+    World w3(43, "data");
+    {
+        const EntityId a1 = mk_person(w3, {0, 0});
+        const EntityId a2 = mk_person(w3, {60, 0});
+        tseti(*w3.find(a1), w3, "language_id", 11);
+        tseti(*w3.find(a2), w3, "language_id", 22);
+        tseti(*w3.find(a1), w3, "metabolism", 50);
+        tseti(*w3.find(a2), w3, "metabolism", 50);
+        tseti(*w3.find(a1), w3, "bilingual_familiarity", 800);
+        tseti(*w3.find(a1), w3, "energy", 900000);
+        mk_lang(w3, 11); mk_lang(w3, 22);
+        // the envoy speaks words of both tongues (Rosetta material)
+        const EntityId e11 = mk_entry(w3, "salt", 11, 31, 0);
+        const EntityId e22 = mk_entry(w3, "salt", 22, 32, 0);
+        w3.mind(a1).belief("lex:" + std::to_string(e11)).confidence = 900;
+        w3.mind(a1).belief("lex:" + std::to_string(e22)).confidence = 900;
+        CHECK(diplo_trust(w3, 11, 22) == 0);
+        // a treaty before trust is earned is refused
+        CHECK(!w3.interact(mk_ctx(a1, {a2}, "diplomatic_parley", 0, "treaty")).completed);
+        std::int64_t prev = 0;
+        for (int i = 0; i < 20 && diplo_trust(w3, 11, 22) < 700; ++i) {
+            mk_goods(w3, "salt", 300, {5 + i, 1}, a1);
+            InteractionResult r = w3.interact(mk_ctx(a1, {a2},
+                "diplomatic_parley", 0, "gift:salt:300"));
+            CHECK(r.completed);
+            const std::int64_t t = diplo_trust(w3, 11, 22);
+            CHECK(t > prev);                    // every real gift warms relations
+            CHECK(t == diplo_trust(w3, 22, 11));  // the ledger is symmetric
+            prev = t;
+        }
+        CHECK(prev >= 700);
+        CHECK(!diplo_free_trade(w3, 11, 22));   // trust alone opens no road
+        InteractionResult tr = w3.interact(mk_ctx(a1, {a2}, "diplomatic_parley", 0, "treaty"));
+        CHECK(tr.completed);
+        EntityId treaty = kNoEntity;
+        for (EntityId sp : tr.spawned) if (w3.find(sp)->kind_name == "inscription") treaty = sp;
+        CHECK(treaty != kNoEntity);
+        if (treaty != kNoEntity) {
+            CHECK(ttext(*w3.find(treaty), w3, "treaty_clause") == "free_trade");
+            CHECK(tint(*w3.find(treaty), w3, "language_id2", 0) == 22);
+            const std::string cl = ttext(*w3.find(treaty), w3, "clause_atoms");
+            CHECK(cl.find("11:" + std::to_string(e11)) != std::string::npos);
+            CHECK(cl.find("22:" + std::to_string(e22)) != std::string::npos);
+        }
+        CHECK(diplo_free_trade(w3, 11, 22));
+        // a non-bilingual envoy cannot carve a treaty even with trust
+        tseti(*w3.find(a1), w3, "bilingual_familiarity", 300);
+        CHECK(!w3.interact(mk_ctx(a1, {a2}, "diplomatic_parley", 0, "treaty")).completed);
+    }
+
+    // ---- 6: cross-border theft escalates to community-wide hostility -------
+    World w4(47, "data");
+    {
+        const EntityId t1 = mk_person(w4, {0, 0});
+        const EntityId v1 = mk_person(w4, {80, 0});
+        const EntityId kin = mk_person(w4, {900, 900});   // far away, same tongue as victim
+        tseti(*w4.find(t1), w4, "language_id", 33);
+        tseti(*w4.find(v1), w4, "language_id", 44);
+        tseti(*w4.find(kin), w4, "language_id", 44);
+        tseti(*w4.find(t1), w4, "metabolism", 50);
+        tseti(*w4.find(t1), w4, "energy", 900000);
+        w4.mind(t1); w4.mind(v1); w4.mind(kin);
+        mk_lang(w4, 33); mk_lang(w4, 44);
+        CHECK(!diplo_hostile(w4, 33, 44));
+        for (int i = 0; i < 5; ++i) {
+            const EntityId it = mk_goods(w4, "copper_metal", 2, {10 + i, 5}, v1);
+            CHECK(w4.interact(mk_ctx(t1, {it}, "steal", 0)).completed);
+        }
+        CHECK(diplo_trust(w4, 33, 44) <= -600);
+        CHECK(diplo_hostile(w4, 33, 44));
+        // the ultimatum is common knowledge on BOTH sides, even far away
+        const Belief* hk = w4.find_mind(kin)->find_belief("hostile_tongue:33");
+        const Belief* ht = w4.find_mind(t1)->find_belief("hostile_tongue:44");
+        CHECK(hk != nullptr && hk->confidence == 1000);
+        CHECK(ht != nullptr && ht->confidence == 1000);
+        mk_goods(w4, "salt", 50, {20, 5}, t1);
+        InteractionResult bad = w4.interact(mk_ctx(t1, {v1}, "trade", 0,
+            "give:salt:2|get:copper_metal:2"));
+        CHECK(!bad.completed);
+        CHECK(bad.failure.find("hostile") != std::string::npos);
+    }
+
+    // ---- 7: LOD invariance — dt=1 x N vs dt=N ------------------------------
+    {
+        struct Rig { EntityId sage, poet, hearer, envoy, host; std::vector<EntityId> ents; };
+        auto build = [&](World& ww) {
+            Rig g;
+            g.sage = mk_person(ww, {50, 50});
+            tseti(*ww.find(g.sage), ww, "language_id", 55);
+            tseti(*ww.find(g.sage), ww, "agency_attribution_bias", 950);
+            tseti(*ww.find(g.sage), ww, "metabolism", 50);
+            tseti(*ww.find(g.sage), ww, "energy", 900000);
+            shock(ww, g.sage, "method:famine_ghost", -1000);
+            g.poet = mk_person(ww, {60, 50});
+            g.hearer = mk_person(ww, {70, 50});
+            for (EntityId x : {g.poet, g.hearer}) {
+                tseti(*ww.find(x), ww, "language_id", 55);
+                tseti(*ww.find(x), ww, "metabolism", 50);
+                tseti(*ww.find(x), ww, "energy", 900000);
+            }
+            for (int i = 0; i < 4; ++i) g.ents.push_back(mk_entry(ww, "epic:famine", 55, 555, 140));
+            ww.mind(g.poet).belief("lex:" + std::to_string(g.ents[0])).confidence = 700;
+            ww.mind(g.hearer).belief("grievance").confidence = 600;
+            g.envoy = mk_person(ww, {80, 50});
+            g.host = mk_person(ww, {90, 50});
+            tseti(*ww.find(g.envoy), ww, "language_id", 55);
+            tseti(*ww.find(g.host), ww, "language_id", 66);
+            tseti(*ww.find(g.envoy), ww, "energy", 900000);
+            mk_lang(ww, 55); mk_lang(ww, 66);
+            return g;
+        };
+        auto act = [&](World& ww, const Rig& g, int step) {
+            if (step % 3 == 0) ww.interact(mk_ctx(g.poet, {g.hearer}, "communicate", 0));
+            if (step % 4 == 1) {
+                mk_goods(ww, "salt", 100, {81, 50}, g.envoy);
+                ww.interact(mk_ctx(g.envoy, {g.host}, "diplomatic_parley", 0, "gift:salt:100"));
+            }
+            if (step == 7) {
+                mk_goods(ww, "wild_berries", 5, {51, 50}, g.sage);
+                for (const auto& ep : ww.entities)
+                    if (ep->alive && ep->kind_name == "goods" &&
+                        ep->material == ww.materials.id_of("wild_berries")) {
+                        ww.interact(mk_ctx(g.sage, {ep->id}, "perform_ritual", 0));
+                        break;
+                    }
+            }
+        };
+        World wa(53, "data"), wb(53, "data");
+        const Rig ga = build(wa), gb = build(wb);
+        for (int step = 0; step < 12; ++step) {
+            act(wa, ga, step); act(wb, gb, step);
+            for (int k = 0; k < 50; ++k) wa.advance_ticks_for_test(1);   // dt = 1 x 50
+            wb.advance_ticks_for_test(50);                              // dt = 50
+        }
+        CHECK(tint(*wa.find(ga.ents[0]), wa, "transmission_count", 0) ==
+              tint(*wb.find(gb.ents[0]), wb, "transmission_count", 0));
+        CHECK(tint(*wa.find(ga.ents[0]), wa, "transmission_count", 0) > 140);
+        CHECK(ttext(*wa.find(ga.ents[0]), wa, "oral_genre") ==
+              ttext(*wb.find(gb.ents[0]), wb, "oral_genre"));
+        CHECK(diplo_trust(wa, 55, 66) == diplo_trust(wb, 55, 66));
+        CHECK(diplo_trust(wa, 55, 66) > 0);
+        const Belief* ba = wa.find_mind(ga.sage)->find_belief("sacred:method:famine_ghost");
+        const Belief* bb = wb.find_mind(gb.sage)->find_belief("sacred:method:famine_ghost");
+        CHECK(ba && bb && ba->confidence == bb->confidence);
+        CHECK(wa.find_mind(ga.sage)->myth_accum == wb.find_mind(gb.sage)->myth_accum);
+        CHECK(tint(*wa.find(ga.sage), wa, "social_legitimacy", 0) ==
+              tint(*wb.find(gb.sage), wb, "social_legitimacy", 0));
+        CHECK(wa.find_mind(ga.hearer)->find_belief("grievance")->confidence ==
+              wb.find_mind(gb.hearer)->find_belief("grievance")->confidence);
+        CHECK(concepts(wa).size() == concepts(wb).size());
+        CHECK(wa.content_hash() == wb.content_hash());
+    }
+
+    // ---- 8: save/load roundtrip -------------------------------------------
+    for (World* ww : {&w, &w3, &w4}) {
+        const std::string path = "/tmp/simlab_test_125.bin";
+        const std::uint64_t h = ww->state_hash();
+        CHECK(ww->save(path));
+        World wr(1, "data");
+        CHECK(wr.load(path));
+        CHECK(wr.state_hash() == h);
+    }
+    (void)epic0; (void)shrine;
+}
+
+
+// ================= Phase 12.6: Warfare, Logistics & Emergent Weapons R&D ======
+static void test_warfare_logistics_siege_and_emergent_weapons_rd() {
+    // ---- shared fixtures ----------------------------------------------------
+    // a body with ONE anatomical part (deterministic blow routing)
+    auto mk_body = [](World& w, Vec2 pos, std::int64_t brit) {
+        const EntityId b = mk_person(w, pos);
+        PropertyBag pb;
+        auto si = [&](const char* n, std::int64_t v) {
+            const PropId p = tpid(w, n); if (p != kNoProp) pb.set(p, Value::integer(v));
+        };
+        si("integrity", 1000); si("hardness", 300); si("brittleness", brit);
+        si("mass", 1000); si("part_size", 100); si("bleed_rate", 0);
+        si("fracture_level", 0);
+        pb.set(tpid(w, "part_role"), Value::text("torso"));
+        pb.set(tpid(w, "body_slot"), Value::text("torso"));
+        pb.set(tpid(w, "contained"), Value::boolean(true));
+        const EntityId part = w.create_entity("body_part", kNoMaterial, pos, pb);
+        w.relate(part, "part_of", b);
+        return std::make_pair(b, part);
+    };
+    auto mk_item = [](World& w, const char* mat, Vec2 pos, std::int64_t mass = -1) {
+        PropertyBag pb;
+        if (mass >= 0) pb.set(tpid(w, "mass"), Value::integer(mass));
+        return w.create_entity("item", w.materials.id_of(mat), pos, pb);
+    };
+    auto mk_lang = [](World& w, std::int64_t lg, const std::string& table) {
+        PropertyBag b;
+        b.set(tpid(w, "language_name"), Value::integer(lg));
+        b.set(tpid(w, "diplo_table"), Value::text(table));
+        return w.create_entity("language", kNoMaterial, {0, 0}, b);
+    };
+    auto mk_enclosure = [](World& w, Vec2 pos, std::int64_t integ,
+                           std::int64_t bar, std::int64_t rad) {
+        PropertyBag b;
+        b.set(tpid(w, "integrity"), Value::integer(integ));
+        b.set(tpid(w, "access_barrier"), Value::integer(bar));
+        b.set(tpid(w, "footprint_radius"), Value::integer(rad));
+        return w.create_entity("enclosure", w.materials.id_of("stone"), pos, b);
+    };
+    auto sized_terrain = [](World& w, int n) {
+        TerrainGrid& t = w.terrain; t.w = n; t.h = n; t.cell = 16; t.ox = 0; t.oy = 0;
+        const std::size_t c = static_cast<std::size_t>(n) * n;
+        t.elevation.assign(c, 200); t.moisture.assign(c, 500); t.temperature.assign(c, 200);
+        t.water.assign(c, 0); t.vegetation.assign(c, 0); t.slope.assign(c, 0);
+        t.wind_x.assign(c, 0); t.wind_y.assign(c, 0); t.water_table.assign(c, 10);
+        t.traffic_wear.assign(c, 0);
+    };
+    auto bleed = [](World& w, EntityId part) { return tint(*w.find(part), w, "bleed_rate", 0); };
+
+    // ---- 1: sharp vs blunt, armor -------------------------------------------
+    World w(61, "data");
+    {
+        const EntityId fighter = mk_person(w, {0, 0});
+        tseti(*w.find(fighter), w, "energy", 900000000);
+        const EntityId blade = mk_item(w, "iron_blade", {5, 0});
+        const EntityId maul = mk_item(w, "granite", {5, 5});
+        const auto [va, pa] = mk_body(w, {40, 0}, 300);          // unarmored
+        const auto [vb, pbp] = mk_body(w, {0, 40}, 300);         // will wear plate
+        const auto [vc, pc] = mk_body(w, {40, 40}, 300);         // soft hide armor
+        const EntityId plate = mk_item(w, "metal_plate", {0, 45});
+        const EntityId hide = mk_item(w, "cured_hide", {40, 45});
+        CHECK(w.interact(mk_ctx(vb, {plate}, "don", 0)).completed);
+        CHECK(w.interact(mk_ctx(vc, {hide}, "don", 0)).completed);
+        CHECK(!w.interact(mk_ctx(va, {blade}, "don", 0)).completed);   // a blade protects nothing
+        CHECK(w.interact(mk_ctx(fighter, {blade}, "wield", 0)).completed);
+        CHECK(w.interact(mk_ctx(fighter, {va}, "impact", 150)).completed);
+        CHECK(w.interact(mk_ctx(fighter, {vb}, "impact", 150)).completed);
+        const std::int64_t bl_a = bleed(w, pa), bl_b = bleed(w, pbp);
+        CHECK(bl_a > 0);
+        CHECK(bl_a > bl_b * 4);                                    // plate stops the edge
+        // the maul: impulse goes THROUGH soft armor into the bone
+        CHECK(w.interact(mk_ctx(fighter, {blade}, "unwield", 0)).completed);
+        CHECK(w.interact(mk_ctx(fighter, {maul}, "wield", 0)).completed);
+        CHECK(w.interact(mk_ctx(fighter, {vc}, "impact", 150)).completed);
+        CHECK(tint(*w.find(pc), w, "fracture_level", 0) > 0);       // broken under the hide
+        CHECK(tint(*w.find(pc), w, "integrity", 1000) < 1000);
+        CHECK(w.interact(mk_ctx(vb, {plate}, "doff", 0)).completed);
+        CHECK(!w.related(vb, "wearing", plate));
+    }
+
+    // ---- 2: elastic ballistics & elevation ---------------------------------
+    World w2(62, "data");
+    {
+        sized_terrain(w2, 128);
+        const EntityId archer = mk_person(w2, {16, 16});
+        tseti(*w2.find(archer), w2, "energy", 900000000);
+        tseti(*w2.find(archer), w2, "metabolism", 50);
+        const EntityId frame = mk_item(w2, "hardwood", {20, 16});
+        const EntityId string = mk_item(w2, "sinew", {22, 16});
+        InteractionResult ar = w2.interact(mk_ctx(archer, {frame, string}, "assemble", 1000));
+        CHECK(ar.completed);
+        EntityId bow = kNoEntity;
+        for (EntityId s : ar.spawned) if (w2.find(s)->kind_name == "composite") bow = s;
+        CHECK(bow != kNoEntity);
+        const std::int64_t li = tint(*w2.find(bow), w2, "launch_impulse", 0);
+        CHECK(li > 0);                                             // emerged from the parts
+        // a frame without stretch + string makes no launcher
+        const EntityId club_a = mk_item(w2, "dry_wood", {24, 16});
+        const EntityId club_b = mk_item(w2, "stone", {25, 16});
+        InteractionResult cr = w2.interact(mk_ctx(archer, {club_a, club_b}, "assemble", 1000));
+        CHECK(cr.completed);
+        for (EntityId s : cr.spawned)
+            if (w2.find(s)->kind_name == "composite")
+                CHECK(tint(*w2.find(s), w2, "launch_impulse", 0) == 0);
+        CHECK(w2.interact(mk_ctx(archer, {bow}, "wield", 0)).completed);
+        // in range: the point wounds; ammo is spent
+        const auto [near_v, near_p] = mk_body(w2, {static_cast<std::int32_t>(16 + li / 2), 16}, 300);
+        const EntityId arrow = mk_item(w2, "flint", {18, 16});
+        CHECK(w2.interact(mk_ctx(archer, {near_v, arrow}, "launch", 0)).completed);
+        CHECK(bleed(w2, near_p) > 0);
+        CHECK(!w2.find(arrow)->alive);
+        // beyond range on flat ground: refused with the range condition
+        const Vec2 far_pos{static_cast<std::int32_t>(16 + li + li / 4), 16};
+        const auto [far_v, far_p] = mk_body(w2, far_pos, 300);
+        const EntityId arrow2 = mk_item(w2, "flint", {18, 16});
+        InteractionResult fr = w2.interact(mk_ctx(archer, {far_v, arrow2}, "launch", 0));
+        CHECK(!fr.completed);
+        bool range_cond = false;
+        if (const CausalEvent* fe = w2.ledger.find(fr.failed_event))
+            for (const Condition& c : fe->conditions) if (c.what == "range" && !c.met) range_cond = true;
+        CHECK(range_cond);
+        // from a height the same shot carries (elevation -> impulse)
+        TerrainGrid& t = w2.terrain;
+        t.elevation[t.index({16, 16})] = 300;                      // archer on a ridge
+        t.elevation[t.index(far_pos)] = 200;
+        CHECK(w2.interact(mk_ctx(archer, {far_v, arrow2}, "launch", 0)).completed);
+        CHECK(bleed(w2, far_p) > 0);
+    }
+
+    // ---- 3: toxic, bio-tipped & energetic ----------------------------------
+    World w3(63, "data");
+    {
+        const EntityId alch = mk_person(w3, {0, 0});
+        tseti(*w3.find(alch), w3, "energy", 900000000);
+        tseti(*w3.find(alch), w3, "mind_abstraction_gain", 1500);
+        const EntityId dull = mk_person(w3, {300, 0});
+        tseti(*w3.find(dull), w3, "mind_abstraction_gain", 1000);
+        const EntityId dagger = mk_item(w3, "flint", {5, 0});
+        const EntityId dagger2 = mk_item(w3, "flint", {305, 0});
+        CHECK(w3.interact(mk_ctx(alch, {dagger}, "wield", 0)).completed);
+        CHECK(w3.interact(mk_ctx(dull, {dagger2}, "wield", 0)).completed);
+        const EntityId berries = mk_goods(w3, "nightshade", 5, {8, 0}, 0);
+        const EntityId berries2 = mk_goods(w3, "nightshade", 5, {308, 0}, 0);
+        CHECK(!w3.interact(mk_ctx(dull, {berries2}, "coat", 0)).completed);   // no abstraction
+        CHECK(w3.interact(mk_ctx(alch, {berries}, "coat", 0)).completed);
+        CHECK(tint(*w3.find(dagger), w3, "coat_toxin", 0) > 0);
+        // a "strain" + infected waste carrying it
+        const EntityId strain = w3.create_entity("pathogen", kNoMaterial, {900, 900}, {});
+        PropertyBag wb; wb.set(tpid(w3, "strain_ref"), Value::integer(static_cast<std::int64_t>(strain)));
+        const EntityId waste = w3.create_entity("waste", w3.materials.id_of("feces"), {9, 0}, wb);
+        CHECK(w3.interact(mk_ctx(alch, {waste}, "coat", 0)).completed);
+        CHECK(tint(*w3.find(dagger), w3, "coat_strain", 0) == static_cast<std::int64_t>(strain));
+        const auto [vic, vpart] = mk_body(w3, {30, 0}, 300);
+        tseti(*w3.find(vic), w3, "toxin_load", 0);
+        CHECK(w3.interact(mk_ctx(alch, {vic}, "impact", 150)).completed);
+        CHECK(tint(*w3.find(vic), w3, "toxin_load", 0) > 0);       // poison in the blood
+        bool infected = false;
+        for (const Relation& rel : w3.relations_of(vic, "carries")) if (rel.a == vic) infected = true;
+        CHECK(infected);                                           // pathogen in the blood
+        (void)vpart;
+        // energetic charge: heat -> blast hits flesh AND walls
+        const EntityId wall = mk_enclosure(w3, {600, 600}, 900, 800, 100);
+        const auto [bv, bpart] = mk_body(w3, {660, 600}, 300);
+        PropertyBag cb; cb.set(tpid(w3, "integrity"), Value::integer(800));    // sealed casing
+        const EntityId charge = w3.create_entity("charge", w3.materials.id_of("energetic_mix"), {640, 640}, cb);
+        const EntityId sapper = mk_person(w3, {640, 800});
+        tseti(*w3.find(sapper), w3, "energy", 900000000);
+        tseti(*w3.find(sapper), w3, "reach", 200);
+        const std::int64_t wall0 = tint(*w3.find(wall), w3, "integrity", 0);
+        InteractionResult br = w3.interact(mk_ctx(sapper, {charge}, "heat", 60000000));
+        CHECK(br.completed);
+        CHECK(!w3.find(charge)->alive);                             // the charge is spent
+        CHECK(tint(*w3.find(wall), w3, "integrity", 0) < wall0 - 100);
+        CHECK(tint(*w3.find(bpart), w3, "integrity", 1000) < 1000);
+        CHECK(w3.ledger.find(br.event)->evidence.find("BLAST") != std::string::npos);
+        // the same mix, loose (no casing), is a weaker flash
+        World w3b(63, "data");
+        const EntityId wall_b = mk_enclosure(w3b, {600, 600}, 900, 800, 100);
+        PropertyBag lb; lb.set(tpid(w3b, "integrity"), Value::integer(50));
+        const EntityId loose = w3b.create_entity("charge", w3b.materials.id_of("energetic_mix"), {640, 640}, lb);
+        const EntityId sap_b = mk_person(w3b, {640, 800});
+        tseti(*w3b.find(sap_b), w3b, "energy", 900000000);
+        CHECK(w3b.interact(mk_ctx(sap_b, {loose}, "heat", 60000000)).completed);
+        CHECK(900 - tint(*w3b.find(wall_b), w3b, "integrity", 0) <
+              wall0 - tint(*w3.find(wall), w3, "integrity", 0));
+    }
+
+    // ---- 4+7+8 shared: two tongues at war, a depot, a march -----------------
+    struct Front { EntityId leader, envoy, foe, depot, food; std::vector<EntityId> fed, cut; };
+    auto build_front = [&](World& ww) {
+        Front f;
+        sized_terrain(ww, 128);
+        mk_lang(ww, 11, "22:-800:host;");
+        mk_lang(ww, 22, "11:-800:host;");
+        f.depot = mk_enclosure(ww, {100, 100}, 900, 800, 150);
+        f.food = mk_goods(ww, "wild_berries", 50, {110, 100}, 0);
+        f.leader = mk_person(ww, {400, 400});
+        f.foe = mk_person(ww, {450, 400});
+        tseti(*ww.find(f.leader), ww, "language_id", 11);
+        tseti(*ww.find(f.foe), ww, "language_id", 22);
+        tseti(*ww.find(f.leader), ww, "communicate_range", 2000);
+        tseti(*ww.find(f.leader), ww, "energy", 900000000);
+        tseti(*ww.find(f.leader), ww, "metabolism", 50);
+        tseti(*ww.find(f.foe), ww, "metabolism", 50);
+        ww.mind(f.foe);
+        for (int i = 0; i < 3; ++i) {
+            // fed squad: on a worn trail far from the depot, low metabolism
+            const EntityId s = mk_person(ww, {static_cast<std::int32_t>(800 + i * 20), 800});
+            tseti(*ww.find(s), ww, "language_id", 11);
+            tseti(*ww.find(s), ww, "metabolism", 50);
+            ww.mind(s).belief("defer_to:" + std::to_string(f.leader)).confidence = 800;
+            ww.terrain.add_wear(ww.find(s)->pos, 300);
+            f.fed.push_back(s);
+            // starving squad: off-trail, hungry, fast metabolism
+            const EntityId c = mk_person(ww, {static_cast<std::int32_t>(1500 + i * 20), 1500});
+            tseti(*ww.find(c), ww, "language_id", 11);
+            tseti(*ww.find(c), ww, "hunger", 720);
+            tseti(*ww.find(c), ww, "metabolism", 2000);
+            ww.mind(c).belief("defer_to:" + std::to_string(f.leader)).confidence = 800;
+            f.cut.push_back(c);
+        }
+        // a bilingual elder of tongue 11 — the would-be envoy, not a soldier
+        f.envoy = mk_person(ww, {420, 400});
+        tseti(*ww.find(f.envoy), ww, "language_id", 11);
+        tseti(*ww.find(f.envoy), ww, "metabolism", 50);
+        tseti(*ww.find(f.envoy), ww, "energy", 900000000);
+        ww.mind(f.envoy);
+        return f;
+    };
+
+    // ---- 4: mobilization, supply lines & morale collapse -------------------
+    World w4(64, "data");
+    Front F = build_front(w4);
+    {
+        // no casus belli -> no war
+        World wp(64, "data");
+        Front P = build_front(wp);
+        wp.find(kNoEntity);
+        for (const auto& ep : wp.entities)
+            if (ep->kind_name == "language") ep->props.set(tpid(wp, "diplo_table"), Value::text(""));
+        CHECK(!wp.interact(mk_ctx(P.leader, {P.foe}, "mobilize", 0, ("depot:" + std::to_string(P.depot)).c_str())).completed);
+
+        InteractionResult mr = w4.interact(mk_ctx(F.leader, {F.foe}, "mobilize", 0,
+            ("depot:" + std::to_string(F.depot)).c_str()));
+        CHECK(mr.completed);
+        for (EntityId s : F.fed) {
+            CHECK(tint(*w4.find(s), w4, "war_target", 0) == 22);
+            CHECK(tint(*w4.find(s), w4, "combat_morale", 0) >= 600);
+            CHECK(w4.find_mind(s)->find_belief("war:22") != nullptr);
+        }
+        w4.advance_ticks_for_test(120);
+        for (EntityId s : F.fed) {
+            CHECK(tint(*w4.find(s), w4, "combat_morale", 0) >= 600);   // supplied, they hold
+            CHECK(tint(*w4.find(s), w4, "routed", 0) == 0);
+        }
+        for (EntityId c : F.cut) {
+            CHECK(tint(*w4.find(c), w4, "combat_morale", 1000) < 200); // starving, they break
+            CHECK(tint(*w4.find(c), w4, "routed", 0) == 1);
+        }
+        // the convoy is intercepted: depot stores lost -> the fed squad falls
+        // back to merely holding (supply bonus gone)
+        const std::int64_t m_before = tint(*w4.find(F.fed[0]), w4, "combat_morale", 0);
+        w4.find(F.food)->props.set(tpid(w4, "quantity"), Value::integer(0));
+        w4.advance_ticks_for_test(80);
+        CHECK(tint(*w4.find(F.fed[0]), w4, "combat_morale", 0) < m_before);
+    }
+
+    // ---- 5: siege breaching ------------------------------------------------
+    World w5(65, "data");
+    {
+        const EntityId keep = mk_enclosure(w5, {500, 0}, 900, 800, 120);
+        const EntityId owner = mk_person(w5, {500, 0});
+        w5.mind(owner).belief("owns:" + std::to_string(keep)).confidence = 1000;
+        const EntityId hoard = mk_goods(w5, "copper_metal", 10, {520, 0}, static_cast<std::int64_t>(owner));
+        const EntityId raider = mk_person(w5, {360, 0});
+        tseti(*w5.find(raider), w5, "energy", 900000000);
+        tseti(*w5.find(raider), w5, "reach", 200);
+        InteractionResult barred = w5.interact(mk_ctx(raider, {hoard}, "steal", 0));
+        CHECK(!barred.completed);
+        CHECK(barred.failure.find("walls") != std::string::npos);
+        // a hand launcher barely scratches stone
+        const EntityId f1 = mk_item(w5, "hardwood", {370, 0});
+        const EntityId s1 = mk_item(w5, "sinew", {372, 0});
+        InteractionResult hb = w5.interact(mk_ctx(raider, {f1, s1}, "assemble", 1000));
+        EntityId bow = kNoEntity;
+        for (EntityId s : hb.spawned) if (w5.find(s)->kind_name == "composite") bow = s;
+        CHECK(bow != kNoEntity);
+        CHECK(w5.interact(mk_ctx(raider, {bow}, "wield", 0)).completed);
+        const EntityId pebble = mk_item(w5, "granite", {375, 0});
+        CHECK(w5.interact(mk_ctx(raider, {keep, pebble}, "launch", 0)).completed);
+        const std::int64_t after_bow = tint(*w5.find(keep), w5, "integrity", 0);
+        CHECK(after_bow > 800);                                    // a scratch
+        // a great frame (heavy timber) strung with sinew is a siege engine
+        const EntityId beam = mk_item(w5, "hardwood", {360, 20}, 40000);
+        const EntityId rope = mk_item(w5, "sinew", {362, 20});
+        CHECK(w5.interact(mk_ctx(raider, {bow}, "unwield", 0)).completed);
+        InteractionResult eb = w5.interact(mk_ctx(raider, {beam, rope}, "assemble", 1000));
+        EntityId engine = kNoEntity;
+        for (EntityId s : eb.spawned) if (w5.find(s)->kind_name == "composite") engine = s;
+        CHECK(engine != kNoEntity);
+        CHECK(tint(*w5.find(engine), w5, "launch_impulse", 0) > 3 * tint(*w5.find(bow), w5, "launch_impulse", 0));
+        int shots = 0;
+        while (tint(*w5.find(keep), w5, "access_barrier", 0) > 0 && shots < 10) {
+            PropertyBag bb; bb.set(tpid(w5, "quantity"), Value::integer(1));
+            const EntityId boulder = w5.create_entity("ammo", w5.materials.id_of("granite"), {378, 0}, bb);
+            CHECK(w5.interact(mk_ctx(raider, {keep, boulder, engine}, "launch", 0)).completed);
+            ++shots;
+        }
+        CHECK(shots >= 2 && shots <= 5);                           // a few great shots, not one
+        CHECK(tint(*w5.find(keep), w5, "integrity", 1000) < 300);
+        CHECK(tint(*w5.find(keep), w5, "access_barrier", 1) == 0);  // breached
+        CHECK(w5.interact(mk_ctx(raider, {hoard}, "steal", 0)).completed);   // stores taken
+    }
+
+    // ---- 6: emergent arms race ---------------------------------------------
+    {
+        // reuse w2-style shot on a minded victim with minded kin nearby
+        World w6(66, "data");
+        const EntityId shooter = mk_person(w6, {0, 0});
+        tseti(*w6.find(shooter), w6, "energy", 900000000);
+        const EntityId fr = mk_item(w6, "hardwood", {4, 0});
+        const EntityId st = mk_item(w6, "sinew", {6, 0});
+        InteractionResult ar = w6.interact(mk_ctx(shooter, {fr, st}, "assemble", 1000));
+        EntityId bow = kNoEntity;
+        for (EntityId s : ar.spawned) if (w6.find(s)->kind_name == "composite") bow = s;
+        CHECK(w6.interact(mk_ctx(shooter, {bow}, "wield", 0)).completed);
+        const auto [vic, vpart] = mk_body(w6, {200, 0}, 300);
+        const EntityId kin = mk_person(w6, {260, 0});
+        const EntityId stranger = mk_person(w6, {3000, 3000});
+        tseti(*w6.find(vic), w6, "language_id", 7);
+        tseti(*w6.find(kin), w6, "language_id", 7);
+        tseti(*w6.find(stranger), w6, "language_id", 7);
+        w6.mind(vic); w6.mind(kin); w6.mind(stranger);
+        const EntityId arrow = mk_item(w6, "obsidian", {2, 0});
+        CHECK(w6.interact(mk_ctx(shooter, {vic, arrow}, "launch", 0)).completed);
+        (void)vpart;
+        const Belief* vb = w6.find_mind(vic)->find_belief("weapon_counter:projectile");
+        const Belief* va = w6.find_mind(vic)->find_belief("armor_tech_bias");
+        const Belief* kb = w6.find_mind(kin)->find_belief("weapon_counter:projectile");
+        CHECK(vb && vb->confidence >= 300);
+        CHECK(va && va->confidence >= 250);
+        CHECK(kb && kb->confidence >= 150 && kb->confidence < vb->confidence);
+        CHECK(w6.find_mind(stranger)->find_belief("weapon_counter:projectile") == nullptr);
+        // the wounded now PREFER protection and counter-launchers in planning
+        const EntityId plate = mk_item(w6, "metal_plate", {205, 0});
+        InteractionContext don = mk_ctx(vic, {plate}, "don", 0);
+        CHECK(arms_race_bonus(w6, *w6.find_mind(vic), don) > 0);
+        CHECK(arms_race_bonus(w6, *w6.find_mind(stranger), don) == 0);
+        InteractionContext treat = mk_ctx(vic, {vic}, "treat", 0);
+        CHECK(arms_race_bonus(w6, *w6.find_mind(vic), treat) == 0);   // not poisoned (yet)
+    }
+
+    // ---- 7: surrender & Rosetta peace (continues the w4 front) -------------
+    {
+        // the squads of tongue 11 all break -> defeat is World Truth
+        for (EntityId s : F.fed) {
+            tseti(*w4.find(s), w4, "hunger", 900);
+            tseti(*w4.find(s), w4, "metabolism", 2000);
+        }
+        // before defeat, no peace
+        tseti(*w4.find(F.envoy), w4, "bilingual_familiarity", 800);
+        w4.mind(F.leader).belief("owns:" + std::to_string(F.depot)).confidence = 1000;
+        mk_goods(w4, "salt", 20, {420, 405}, static_cast<std::int64_t>(F.envoy));
+        w4.advance_ticks_for_test(200);
+        for (EntityId s : F.fed) CHECK(!w4.find(s)->alive || tint(*w4.find(s), w4, "routed", 0) == 1);
+        // the envoy speaks both tongues (Rosetta words)
+        PropertyBag e1, e2;
+        e1.set(tpid(w4, "language_id"), Value::integer(11)); e1.set(tpid(w4, "concept_key"), Value::text("peace"));
+        e2.set(tpid(w4, "language_id"), Value::integer(22)); e2.set(tpid(w4, "concept_key"), Value::text("peace"));
+        const EntityId w11 = w4.create_entity("lexical_entry", kNoMaterial, {0, 0}, e1);
+        const EntityId w22 = w4.create_entity("lexical_entry", kNoMaterial, {0, 0}, e2);
+        w4.mind(F.envoy).belief("lex:" + std::to_string(w11)).confidence = 900;
+        w4.mind(F.envoy).belief("lex:" + std::to_string(w22)).confidence = 900;
+        // the foe stands at the envoy's side for the parley
+        w4.find(F.foe)->pos = w4.find(F.envoy)->pos;
+        w4.spatial.move(F.foe, w4.find(F.envoy)->pos);
+        InteractionResult pr = w4.interact(mk_ctx(F.envoy, {F.foe}, "diplomatic_parley", 0,
+            ("peace:" + std::to_string(F.depot) + ":salt:5").c_str()));
+        CHECK(pr.completed);
+        EntityId stone = kNoEntity, debt = kNoEntity;
+        for (EntityId s : pr.spawned) {
+            if (w4.find(s)->kind_name == "inscription") stone = s;
+            if (w4.find(s)->kind_name == "debt_obligation") debt = s;
+        }
+        CHECK(stone != kNoEntity && debt != kNoEntity);
+        if (stone != kNoEntity) {
+            CHECK(ttext(*w4.find(stone), w4, "treaty_clause") == "peace");
+            CHECK(tint(*w4.find(stone), w4, "language_id2", 0) == 22);
+            const std::string cl = ttext(*w4.find(stone), w4, "clause_atoms");
+            CHECK(cl.find("11:" + std::to_string(w11)) != std::string::npos);
+            CHECK(cl.find("22:" + std::to_string(w22)) != std::string::npos);
+        }
+        if (debt != kNoEntity) {
+            CHECK(tint(*w4.find(debt), w4, "debtor_id", 0) == static_cast<std::int64_t>(F.envoy));
+            CHECK(tint(*w4.find(debt), w4, "creditor_id", 0) == static_cast<std::int64_t>(F.foe));
+            CHECK(tint(*w4.find(debt), w4, "debt_value", 0) > 0);
+        }
+        CHECK(!diplo_hostile(w4, 11, 22));
+        std::size_t stood_down = 0;
+        for (EntityId s : F.fed) if (w4.find(s)->alive) { CHECK(tint(*w4.find(s), w4, "war_target", 0) == 0); ++stood_down; }
+        for (EntityId s : F.cut) if (w4.find(s)->alive) { CHECK(tint(*w4.find(s), w4, "war_target", 0) == 0); ++stood_down; }
+        CHECK(tint(*w4.find(F.leader), w4, "war_target", 0) == 0);
+        (void)stood_down;
+        CHECK(w4.find_mind(F.foe)->find_belief("owns:" + std::to_string(F.depot)) != nullptr);
+        CHECK(w4.find_mind(F.leader)->find_belief("owns:" + std::to_string(F.depot)) == nullptr);
+        CHECK(arch_owner_of(w4, F.depot) == F.foe);
+        CHECK(w4.find_mind(F.fed[1])->find_belief("war:22") == nullptr);
+    }
+    {
+        // a side that has NOT lost cannot sue for peace
+        World wn(67, "data");
+        Front N = build_front(wn);
+        CHECK(wn.interact(mk_ctx(N.leader, {N.foe}, "mobilize", 0, "")).completed);
+        tseti(*wn.find(N.envoy), wn, "bilingual_familiarity", 800);
+        wn.find(N.foe)->pos = wn.find(N.envoy)->pos;
+        wn.spatial.move(N.foe, wn.find(N.envoy)->pos);
+        CHECK(!wn.interact(mk_ctx(N.envoy, {N.foe}, "diplomatic_parley", 0, "peace:0:-:0")).completed);
+    }
+
+    // ---- 8: LOD invariance — dt=1 x N vs dt=N ------------------------------
+    {
+        World wa(68, "data"), wb(68, "data");
+        Front A = build_front(wa), B = build_front(wb);
+        CHECK(wa.interact(mk_ctx(A.leader, {A.foe}, "mobilize", 0, ("depot:" + std::to_string(A.depot)).c_str())).completed);
+        CHECK(wb.interact(mk_ctx(B.leader, {B.foe}, "mobilize", 0, ("depot:" + std::to_string(B.depot)).c_str())).completed);
+        for (int i = 0; i < 150; ++i) wa.advance_ticks_for_test(1);
+        wb.advance_ticks_for_test(150);
+        for (std::size_t i = 0; i < A.cut.size(); ++i) {
+            for (const char* p : {"combat_morale", "routed", "hunger"}) {
+                CHECK(tint(*wa.find(A.cut[i]), wa, p, -1) == tint(*wb.find(B.cut[i]), wb, p, -1));
+                CHECK(tint(*wa.find(A.fed[i]), wa, p, -1) == tint(*wb.find(B.fed[i]), wb, p, -1));
+            }
+        }
+        CHECK(wa.content_hash() == wb.content_hash());
+        // siege damage is event-driven: same shots, any tick schedule
+        CHECK(tint(*wa.find(A.depot), wa, "integrity", 0) == tint(*wb.find(B.depot), wb, "integrity", 0));
+    }
+
+    // ---- 9: save/load roundtrip --------------------------------------------
+    for (World* ww : {&w, &w2, &w3, &w4, &w5}) {
+        const std::string path = "/tmp/simlab_test_126.bin";
+        const std::uint64_t h = ww->state_hash();
+        CHECK(ww->save(path));
+        World wr(1, "data");
+        CHECK(wr.load(path));
+        CHECK(wr.state_hash() == h);
+    }
+}
+
+
+// ================= Phase 13: render snapshot, procedural atlas, fog of war =====
+// Primordial Genesis: naked tick-0 world + curiosity-driven verb discovery,
+// player possession and whispered omens — all through the causal pipeline.
+static void test_primordial_genesis_true_playable() {
+    PrimordialParams pp; pp.seed = 7; pp.grid = 48; pp.tribes = 2; pp.per_tribe = 4;
+    World w(7, "data");
+    const PrimordialWorld pw = build_primordial(w, pp);
+    const SpeciesDef* sap = w.species.find_name("sapient");
+    CHECK(sap && sap->innate.size() >= 3);
+    CHECK(pw.founders.size() == 8);
+    CHECK(pw.homes.size() == 2 && pw.tribe_lang.size() == 2 &&
+          pw.tribe_lang[0] != pw.tribe_lang[1]);
+    CHECK(primordial_violations(w) == 0);
+    std::size_t sapients = 0;
+    for (EntityId id : w.entities_of_kind(KindName("sapient")))
+        if (const Entity* e = w.find(id); e && e->alive) ++sapients;
+    CHECK(sapients == 8);                      // no wild sapients from worldgen
+    const std::set<std::string> innate(sap->innate.begin(), sap->innate.end());
+    for (EntityId f : pw.founders) {
+        const AgentMind* m = w.find_mind(f);
+        CHECK(m && m->known_actions == innate);
+        CHECK(m && m->beliefs.empty() && m->discoveries.empty());
+        CHECK(w.relations_of(f, "wielding").empty());
+    }
+    {   // bands start far apart (beyond each other's sight)
+        const std::int64_t d2 = dist2(pw.homes[0], pw.homes[1]);
+        const std::int64_t s = 400;              // most of the map width apart
+        CHECK(d2 > s * s);
+    }
+    std::size_t flora = 0;
+    for (const auto& ep : w.entities) if (ep->alive && ep->kind_name != KindName("sapient")) ++flora;
+    CHECK(flora > 50);                          // a living world around them
+
+    // replay determinism of the genesis itself
+    World w2(7, "data");
+    build_primordial(w2, pp);
+    CHECK(w.state_hash() == w2.state_hash());
+
+    // curiosity drives verb discovery; the default driver does not
+    World off = w.clone();
+    DriverState st; st.curiosity = true; st.concurrent = true;
+    DriverState st_off;
+    const std::int64_t cycles = std::getenv("SIMLAB_GENESIS_CYCLES")
+        ? std::atoll(std::getenv("SIMLAB_GENESIS_CYCLES")) : 60;
+    autonomous_run(w, cycles, &st);
+    autonomous_run(off, cycles, &st_off);
+    auto learned = [&](const World& ww) {
+        std::set<std::string> u;
+        for (EntityId f : pw.founders)
+            if (const AgentMind* m = ww.find_mind(f))
+                for (const std::string& a : m->known_actions)
+                    if (!innate.count(a)) u.insert(a);
+        return u;
+    };
+    const std::set<std::string> lw = learned(w), lo = learned(off);
+    std::printf("  genesis: %lld cycles tick=%llu learned(curious)=%zu learned(off)=%zu alive=%zu [",
+                static_cast<long long>(cycles), static_cast<unsigned long long>(w.clock_.tick()),
+                lw.size(), lo.size(), [&] { std::size_t n = 0;
+                    for (EntityId f : pw.founders) if (const Entity* e = w.find(f); e && e->alive) ++n;
+                    return n; }());
+    for (const std::string& a : lw) std::printf(" %s", a.c_str());
+    std::printf(" ] violations=%zu\n", primordial_violations(w));
+    CHECK(lw.size() >= 2);
+    CHECK(lw.size() > lo.size());
+
+    // replay: same world + same driver flags -> same hash
+    World r = w2.clone();
+    DriverState st_r; st_r.curiosity = true; st_r.concurrent = true;
+    autonomous_run(r, cycles, &st_r);
+    CHECK(r.state_hash() == w.state_hash());
+
+    // possession: the driver never acts for a possessed avatar
+    EntityId av = kNoEntity;
+    for (EntityId f : pw.founders) if (const Entity* e = w.find(f); e && e->alive) { av = f; break; }
+    CHECK(av != kNoEntity);
+    if (av != kNoEntity) {
+        st.possessed.insert(av);
+        const EventId before = w.ledger.next_id();
+        autonomous_run(w, 15, &st);
+        std::size_t acted = 0;
+        for (EventId i = before; i < w.ledger.next_id(); ++i) {
+            const CausalEvent* ev = w.ledger.find(i);
+            if (ev && !ev->participants.empty() && ev->participants.front() == av &&
+                ev->action != "metabolize" && ev->action != "ecology") ++acted;
+        }
+        CHECK(acted == 0);
+        // player action through interact(): the avatar learns like anyone
+        InteractionContext c; c.actor = av; c.parameters.action = "rest"; c.parameters.ticks = 1;
+        CHECK(w.interact(c).completed);
+        st.possessed.erase(av);
+    }
+
+    // whispered omen: a strongly heeded hint gets tried and then cleared
+    // (or decays) — never a direct grant of knowledge.
+    if (av != kNoEntity) {
+        AgentMind& m = w.mind(av);
+        std::string verb;
+        for (const char* v : {"impact", "strike", "dig", "chop", "assemble", "heat", "carve"})
+            if (!m.known_actions.count(v)) { verb = v; break; }
+        if (!verb.empty()) {
+            const bool knew = m.known_actions.count(verb) != 0;
+            m.belief("omen:" + verb).confidence = 1000;
+            CHECK(!knew && !w.find_mind(av)->known_actions.count(verb));   // not granted
+            const EventId e0 = w.ledger.next_id();
+            autonomous_run(w, 40, &st);
+            // if the verb was learned, a real completed event by the avatar
+            // taught it — knowledge only ever comes through the ledger
+            const AgentMind* m2 = w.find_mind(av);
+            if (m2 && m2->known_actions.count(verb)) {
+                bool via_event = false;
+                for (EventId i = e0; i < w.ledger.next_id(); ++i)
+                    if (const CausalEvent* ev = w.ledger.find(i);
+                        ev && !ev->failed && (ev->action == verb ||          // tried it / saw it done
+                            (ev->action == "communicate" &&                 // or was taught it
+                             std::find(ev->participants.begin(), ev->participants.end(), av) != ev->participants.end())))
+                        via_event = true;
+                CHECK(via_event);
+            }
+        }
+    }
+
+    // save/load round-trip keeps the primordial world bit-exact
+    const std::string path = "build/genesis_rt.sav";
+    CHECK(w.save(path));
+    World l(1, "data");
+    CHECK(l.load(path));
+    CHECK(l.state_hash() == w.state_hash());
+    std::remove(path.c_str());
+}
+
+// Patron layer + planet: climate belts, closed ocean rim, warm camps; the
+// player's journal (Rosetta guesses, milestones, resonance) is viewer state —
+// scanning never changes World Truth; beacons steer agents only via beliefs.
+static void test_patron_journal_planet_and_beacons() {
+    using namespace simlab::render;
+    // ---- planet: belts + rim ------------------------------------------------
+    PrimordialParams pp; pp.seed = 11; pp.grid = 96; pp.planet = true; pp.tribes = 3; pp.per_tribe = 3;
+    World pw(11, "data");
+    const PrimordialWorld pr = build_primordial(pw, pp);
+    const TerrainGrid& t = pw.terrain;
+    auto band_t = [&](int y0, int y1) {
+        long s = 0, n = 0;
+        for (int y = y0; y < y1; ++y) for (int x = 0; x < t.w; ++x) { s += t.temperature[std::size_t(y) * t.w + x]; ++n; }
+        return n ? s / n : 0;
+    };
+    const long eq = band_t(t.h / 2 - 4, t.h / 2 + 4), mid = band_t(t.h / 4 - 4, t.h / 4 + 4), pole = band_t(0, 6);
+    std::printf("  planet: equator %ld temperate %ld pole %ld\n", eq, mid, pole);
+    CHECK(eq > mid && mid > pole && pole < 0);
+    std::size_t rim_water = 0;
+    for (int y = 0; y < t.h; ++y) rim_water += t.water[std::size_t(y) * t.w] != 0;
+    CHECK(rim_water * 10 >= std::size_t(t.h) * 9);          // west rim is sea
+    CHECK(pr.founders.size() == 9 && pr.homes.size() == 3);
+    for (const Vec2& h : pr.homes) CHECK(t.temp_at(h) >= 250);   // bands start warm
+    CHECK(primordial_violations(pw) == 0);
+    // legacy (non-planet) seeds keep the old analytic fields
+    int dw = 0, dh = 0;
+    CHECK(!WorldGenerator::planet_dims(2026, dw, dh));
+    CHECK(WorldGenerator::planet_dims(WorldGenerator::planet_seed(5, 96, 64), dw, dh) && dw == 96 && dh == 64);
+
+    // ---- journal: guesses are confirmed only against the real concept --------
+    World w(13, "data");
+    PrimordialParams vp; vp.seed = 13; vp.grid = 48; vp.tribes = 1; vp.per_tribe = 4;
+    const PrimordialWorld vw = build_primordial(w, vp);
+    const MaterialDef* berries = w.materials.find_name("wild_berries");
+    CHECK(berries != nullptr);
+    JournalWord jw;
+    jw.truth = "method:consume(f" + std::to_string(berries ? berries->id : 0) + "+)";
+    jw.guess = "berries";
+    CHECK(!guess_confirmed(w, jw));                          // never witnessed in context
+    jw.heard = 1;
+    CHECK(guess_confirmed(w, jw));
+    jw.guess = "fire";
+    CHECK(!guess_confirmed(w, jw));
+    jw.guess = "eat / consume";
+    CHECK(guess_confirmed(w, jw));
+
+    // ---- scan is read-only; milestones + resonance come from real events ----
+    PatronJournal j; j.tribe = vw.tribe_lang.front();
+    DriverState st; st.curiosity = true; st.concurrent = true;
+    autonomous_run(w, 30, &st);
+    const std::uint64_t h0 = w.state_hash();
+    patron_scan(w, j, nullptr);
+    CHECK(w.state_hash() == h0);
+    std::printf("  patron: milestones=%zu resonance=%lld words=%zu\n", j.milestones.size(),
+                (long long)j.resonance, j.lexicon.size());
+    CHECK(!j.milestones.empty());
+    for (const Milestone& m : j.milestones) CHECK(!m.title.empty() && m.tick <= w.clock_.tick());
+    // re-scan finds nothing new (cursor)
+    CHECK(patron_scan(w, j, nullptr) == 0);
+
+    // ---- journal save/load round trip ----------------------------------------
+    j.pins.insert(vw.founders.front());
+    j.lexicon[j.tribe]["ka-tu"] = jw;
+    j.lexicon[j.tribe]["ka-tu"].guess = "ăn quả";            // UTF-8 guesses survive
+    j.lexicon[j.tribe]["ka-tu"].tag = WordTag::Danger;
+    j.notes = "line one\nline two";
+    const std::string jp = "build/patron_rt.journal";
+    CHECK(j.save(jp));
+    PatronJournal j2;
+    CHECK(j2.load(jp));
+    CHECK(j2.tribe == j.tribe && j2.resonance == j.resonance && j2.scanned == j.scanned);
+    CHECK(j2.pins == j.pins && j2.notes == j.notes);
+    CHECK(j2.milestones.size() == j.milestones.size() && j2.milestone_keys == j.milestone_keys);
+    CHECK(j2.lexicon[j.tribe]["ka-tu"].guess == "ăn quả" &&
+          j2.lexicon[j.tribe]["ka-tu"].tag == WordTag::Danger &&
+          j2.lexicon[j.tribe]["ka-tu"].truth == jw.truth);
+    std::remove(jp.c_str());
+
+    // ---- beacon: a belief, followed by a sated calm scout ---------------------
+    EntityId scout = kNoEntity;
+    for (EntityId f : vw.founders) if (const Entity* e = w.find(f); e && e->alive) { scout = f; break; }
+    CHECK(scout != kNoEntity);
+    if (scout != kNoEntity) {
+        Entity* se = w.find(scout);
+        Vec2 goal{se->pos.x + 200, se->pos.y};
+        if (!w.terrain.contains(goal) || w.terrain.is_water(goal)) goal = Vec2{se->pos.x - 200, se->pos.y};
+        const std::int64_t d0 = dist2(se->pos, goal);
+        AgentMind& m = w.mind(scout);
+        m.belief("beacon:" + std::to_string(goal.x) + ":" + std::to_string(goal.y)).confidence = 800;
+        tseti(*se, w, "hunger", 0); tseti(*se, w, "thirst", 0);
+        // a rested, unhurt scout: denser Phase-18 fauna means the first
+        // living founder may have bled energy/fatigue/integrity to danger
+        // during the 30-cycle warm-up — top those up so the beacon (not
+        // exhaustion) is what the check measures.
+        tseti(*se, w, "energy", 20000); tseti(*se, w, "fatigue", 0);
+        tseti(*se, w, "integrity", 1000);
+        m.neuro.panic = m.neuro.rage = m.neuro.grief = 0;
+        m.beliefs.erase("peril:deep_water");   // no learned hydrophobia either
+        autonomous_run(w, 6, &st);
+        const Entity* se2 = w.find(scout);
+        const AgentMind* m2 = w.find_mind(scout);
+        const bool kept = m2 && m2->beliefs.count("beacon:" + std::to_string(goal.x) + ":" + std::to_string(goal.y));
+        std::printf("  beacon: d0=%lld d1=%lld kept=%d\n", (long long)d0, se2 ? (long long)dist2(se2->pos, goal) : -1LL, int(kept));
+        CHECK(se2 && (dist2(se2->pos, goal) < d0 || !kept));
+    }
+}
+
+// Maritime causality (Primordial ruleset): depth & swell, swimming strokes,
+// drowning, learned fear, the shore sense, and rafts/hulls whose buoyancy and
+// swell rating emerge from real material densities / waterproofing.
+static World maritime_world(std::uint64_t seed, int sea_cols, std::int32_t sea_elev) {
+    World w(seed, "data");
+    w.ruleset |= World::kRulePrimordial;
+    TerrainGrid& t = w.terrain;
+    t.w = 20 + sea_cols; t.h = 12; t.cell = 16; t.ox = 0; t.oy = 0;
+    const std::size_t n = std::size_t(t.w) * t.h;
+    t.elevation.assign(n, 300); t.moisture.assign(n, 500); t.temperature.assign(n, 300);
+    t.water.assign(n, 0); t.vegetation.assign(n, 300); t.slope.assign(n, 0);
+    t.wind_x.assign(n, 0); t.wind_y.assign(n, 0); t.water_table.assign(n, 5); t.traffic_wear.assign(n, 0);
+    for (int y = 0; y < t.h; ++y)
+        for (int x = 10; x < 10 + sea_cols; ++x) {
+            t.elevation[std::size_t(y) * t.w + x] = sea_elev;
+            t.water[std::size_t(y) * t.w + x] = 1;
+        }
+    for (int y = 0; y < t.h; ++y)                          // hand-built: never lazily regenerated
+        for (int x = 0; x < t.w; ++x) w.gen_cells_.insert({x, y});
+    return w;
+}
+static EntityId mk_sapient(World& w, Vec2 pos, bool minded = true) {
+    const SpeciesDef* sp = w.species.find_name("sapient");
+    PropertyBag pb = sp ? sp->props : PropertyBag{};
+    pb.set(tpid(w, "energy"), Value::integer(100000));
+    pb.set(tpid(w, "fatigue"), Value::integer(100));
+    pb.set(tpid(w, "integrity"), Value::integer(1000));
+    const EntityId id = w.create_entity("sapient", sp ? sp->material : kNoMaterial, pos, pb);
+    if (minded) w.mind(id);
+    return id;
+}
+static InteractionContext mk_move(EntityId a, Vec2 to, bool swim) {
+    InteractionContext c; c.actor = a; c.parameters.action = "move"; c.parameters.ticks = 4;
+    c.parameters.destination = to; c.parameters.has_destination = true;
+    if (swim) c.parameters.note = "swim";
+    return c;
+}
+
+static void test_maritime_swimming_drowning_and_watercraft() {
+    using namespace simlab::lawutil;
+    // ---- legacy worlds: water stays a hard edge (byte-identical behaviour) --
+    {
+        World w = maritime_world(31, 6, 100);
+        w.ruleset = 0;
+        const EntityId a = mk_sapient(w, {9 * 16 + 8, 6 * 16 + 8});
+        for (int i = 0; i < 6; ++i) w.interact(mk_move(a, {30 * 16, 6 * 16 + 8}, true));
+        const Vec2 lp = w.find(a)->pos;                    // (it may skirt off the grid edge)
+        CHECK(!(w.terrain.contains(lp) && w.terrain.is_water(lp)));
+    }
+    // ---- depth & swell ---------------------------------------------------------
+    World w = maritime_world(32, 4, 100);                 // 4-cell strait, 100 m deep
+    CHECK(water_depth(w, {5 * 16, 5 * 16}) == 0);
+    CHECK(water_depth(w, {11 * 16, 5 * 16}) == 100);
+    CHECK(wave_at(w, {11 * 16, 5 * 16}) == 300);
+    // ---- a swimmer crosses a narrow strait, tiring and learning ---------------
+    const EntityId sw = mk_sapient(w, {9 * 16 + 12, 6 * 16 + 8});
+    const PropId fat = tpid(w, "fatigue"), skill = tpid(w, "swim_skill"), integ = tpid(w, "integrity");
+    int strokes = 0;
+    for (int i = 0; i < 12 && !(w.find(sw)->pos.x > 14 * 16); ++i)
+        if (w.interact(mk_move(sw, {16 * 16, 6 * 16 + 8}, true)).completed) ++strokes;
+    const Entity* swe = w.find(sw);
+    std::printf("  swim: strokes=%d fatigue=%lld skill=%lld x=%d\n", strokes, (long long)w.prop_int(*swe, fat, 0),
+                (long long)w.prop_int(*swe, skill, 0), swe->pos.x);
+    CHECK(swe->alive && swe->pos.x > 14 * 16);              // reached the far shore
+    CHECK(w.prop_int(*swe, fat, 0) > 100);                  // it cost strength
+    CHECK(w.prop_int(*swe, skill, 0) > 0);                  // and taught a little
+    // without the intent to swim, the law keeps a walker out of deep water
+    const EntityId walker = mk_sapient(w, {9 * 16 + 12, 3 * 16 + 8});
+    for (int i = 0; i < 4; ++i) w.interact(mk_move(walker, {16 * 16, 3 * 16 + 8}, false));
+    CHECK(!w.terrain.is_water(w.find(walker)->pos));
+    // ---- exhaustion in deep water drowns; a witness learns fear ----------------
+    {
+        World d = maritime_world(33, 20, 60);              // open water
+        const EntityId v = mk_sapient(d, {15 * 16, 6 * 16 + 8});           // already in the sea
+        const EntityId wit = mk_sapient(d, {9 * 16, 6 * 16 + 8});          // on the beach, watching
+        tseti(*d.find(v), d, "fatigue", 990);
+        for (int i = 0; i < 8 && d.find(v)->alive; ++i) d.interact(mk_move(v, {30 * 16, 6 * 16 + 8}, true));
+        CHECK(!d.find(v)->alive);
+        const AgentMind* wm = d.find_mind(wit);
+        const Belief* fear = wm ? wm->find_belief("peril:deep_water") : nullptr;
+        std::printf("  drowning: victim dead=%d witness fear=%lld\n", int(!d.find(v)->alive), fear ? (long long)fear->confidence : -1LL);
+        CHECK(fear && fear->confidence >= 300);
+    }
+    // ---- shore sense: a mind does not swim a crossing it cannot finish ----------
+    {
+        World d = maritime_world(34, 40, 60);              // 40 cells of deep water
+        const EntityId a = mk_sapient(d, {9 * 16 + 8, 6 * 16 + 8});
+        d.mind(a).belief("beacon:" + std::to_string(55 * 16) + ":" + std::to_string(6 * 16 + 8)).confidence = 900;
+        DriverState st; st.curiosity = true; st.concurrent = true;
+        for (int c = 0; c < 25; ++c) autonomous_cycle(d, &st);
+        const Entity* ae = d.find(a);
+        const Belief* wc = d.find_mind(a)->find_belief("want_cross");
+        std::printf("  shore sense: alive=%d in_water=%d want_cross=%lld\n", int(ae->alive),
+                    int(d.terrain.is_water(ae->pos)), wc ? (long long)wc->confidence : -1LL);
+        CHECK(ae->alive && !d.terrain.is_water(ae->pos));
+        CHECK(wc && wc->confidence > 0);
+    }
+    // ---- raft vs sealed hull: buoyancy & swell rating from materials -------------
+    {
+        World d = maritime_world(35, 10, 160);             // 40 m coastal water, swell 120
+        const EntityId a = mk_sapient(d, {9 * 16 + 4, 6 * 16 + 8});
+        const MaterialDef* wood = d.materials.find_name("dry_wood");
+        const MaterialDef* hide = d.materials.find_name("cured_hide");
+        CHECK(wood && hide);
+        auto part = [&](MaterialId m) { return d.create_entity("piece", m, {9 * 16 + 6, 6 * 16 + 8}, PropertyBag{}); };
+        InteractionContext as; as.actor = a; as.parameters.action = "assemble"; as.parameters.force = 100000; as.parameters.ticks = 1;
+        as.targets = {part(wood->id), part(wood->id), part(wood->id), part(wood->id)};
+        const InteractionResult rr = d.interact(as);
+        CHECK(rr.completed && !rr.spawned.empty());
+        if (!rr.completed) std::printf("  raft assemble failed: %s\n", rr.failure.c_str());
+        const EntityId raft = rr.spawned.empty() ? kNoEntity : rr.spawned.front();
+        as.targets = {part(wood->id), part(wood->id), part(wood->id), part(hide->id)};
+        const InteractionResult rh = d.interact(as);
+        const EntityId hull = rh.spawned.empty() ? kNoEntity : rh.spawned.front();
+        const PropId fc = tpid(d, "float_capacity"), wr = tpid(d, "wave_rating");
+        const Entity* re = d.find(raft); const Entity* he = d.find(hull);
+        std::printf("  craft: raft lift=%lld swell=%lld | hull lift=%lld swell=%lld | person load=%lld\n",
+                    re ? (long long)d.prop_int(*re, fc, 0) : -1LL, re ? (long long)d.prop_int(*re, wr, 0) : -1LL,
+                    he ? (long long)d.prop_int(*he, fc, 0) : -1LL, he ? (long long)d.prop_int(*he, wr, 0) : -1LL,
+                    (long long)sinking_load(d, *d.find(a)));
+        CHECK(re && d.prop_int(*re, fc, 0) > 0);
+        CHECK(he && d.prop_int(*he, wr, 0) > d.prop_int(*re, wr, 0));     // sealed seams ride bigger swell
+        // board the raft and paddle across without tiring
+        InteractionContext bd; bd.actor = a; bd.parameters.action = "board"; bd.targets = {raft}; bd.parameters.ticks = 1;
+        const InteractionResult br = d.interact(bd);
+        if (!br.completed) std::printf("  board failed: %s\n", br.failure.c_str());
+        CHECK(br.completed && craft_of(d, a) == raft);
+        const std::int64_t f0 = d.prop_int(*d.find(a), tpid(d, "fatigue"), 0);
+        for (int i = 0; i < 40 && craft_of(d, a) != kNoEntity; ++i) d.interact(mk_move(a, {24 * 16, 6 * 16 + 8}, false));
+        const Entity* ae = d.find(a);
+        std::printf("  sail: x=%d aboard=%d fatigue %lld->%lld raft integrity=%lld raft x=%d\n", ae->pos.x,
+                    int(craft_of(d, a) != kNoEntity), (long long)f0, (long long)d.prop_int(*ae, tpid(d, "fatigue"), 0),
+                    (long long)d.prop_int(*d.find(raft), integ, 0), d.find(raft)->pos.x);
+        CHECK(ae->alive && ae->pos.x >= 20 * 16 && !d.terrain.is_water(ae->pos));   // landed on the far shore
+        CHECK(craft_of(d, a) == kNoEntity);                                         // stepped ashore
+        CHECK(d.prop_int(*ae, tpid(d, "fatigue"), 0) <= f0);                        // no swimming strokes
+        CHECK(d.find(raft)->pos.x >= 18 * 16);                                      // the raft carried them
+        // the same raft in deep, rough water is battered
+        World o = maritime_world(36, 20, 20);              // 180 m deep, swell 540
+        const EntityId b = mk_sapient(o, {9 * 16 + 4, 6 * 16 + 8});
+        InteractionContext as2 = as; as2.actor = b;
+        auto part2 = [&](MaterialId m) { return o.create_entity("piece", m, {9 * 16 + 6, 6 * 16 + 8}, PropertyBag{}); };
+        as2.targets = {part2(wood->id), part2(wood->id), part2(wood->id), part2(wood->id)};
+        const InteractionResult r2 = o.interact(as2);
+        const EntityId raft2 = r2.spawned.empty() ? kNoEntity : r2.spawned.front();
+        InteractionContext bd2 = bd; bd2.actor = b; bd2.targets = {raft2};
+        CHECK(o.interact(bd2).completed);
+        const std::int64_t i0 = o.prop_int(*o.find(raft2), integ, 1000);
+        for (int i = 0; i < 6; ++i) o.interact(mk_move(b, {29 * 16, 6 * 16 + 8}, false));
+        CHECK(o.prop_int(*o.find(raft2), integ, 1000) < i0);                        // swell > rating
+    }
+    // ---- the emergent chain: blocked shore -> want_cross -> raft -> sail ----------
+    {
+        World d = maritime_world(41, 40, 170);             // a 40-cell strait, 30 m deep
+        const EntityId a = mk_sapient(d, {148, 104});
+        if (const SpeciesDef* sp = d.species.find_name("sapient"))
+            for (const std::string& v : sp->innate) d.mind(a).learn_action(v);
+        const MaterialDef* wood = d.materials.find_name("dry_wood");
+        for (int i = 0; i < 6; ++i) d.create_entity("branch", wood->id, {136 + (i % 3) * 4, 96 + (i / 3) * 8}, PropertyBag{});
+        d.mind(a).belief("beacon:880:104").confidence = 1000;
+        DriverState st; st.curiosity = true; st.concurrent = true;
+        bool built = false, boarded = false, landed = false, swam_deep = false;
+        for (int c = 0; c < 200 && !landed; ++c) {
+            Entity* ae = d.find(a);
+            tseti(*ae, d, "hunger", 100); tseti(*ae, d, "thirst", 100);    // isolate the maritime chain
+            const EventId e0 = d.ledger.next_id();
+            autonomous_cycle(d, &st);
+            for (EventId i = e0; i < d.ledger.next_id(); ++i) {
+                const CausalEvent* ev = d.ledger.find(i);
+                if (!ev || ev->failed || ev->participants.empty() || ev->participants.front() != a) continue;
+                if (ev->action == "assemble") built = true;
+                if (ev->action == "board") boarded = true;
+                if (ev->evidence.find("disembark ashore") != std::string::npos) landed = true;
+                if (ev->evidence.find("swim") != std::string::npos) swam_deep = true;
+            }
+        }
+        std::printf("  emergent crossing: built=%d boarded=%d landed=%d x=%d swam=%d\n", int(built), int(boarded),
+                    int(landed), d.find(a)->pos.x, int(swam_deep));
+        CHECK(built && boarded && landed);
+        CHECK(!swam_deep);                                 // never tried to swim a strait it could not finish
+        CHECK(d.find(a)->pos.x >= 50 * 16);                // on the far shore
+    }
+    // ---- cold water: stroke cost & immersion heat loss scale with temperature -
+    {
+        World cold = maritime_world(38, 20, 100), warm = maritime_world(38, 20, 100);
+        for (int y = 0; y < cold.terrain.h; ++y)                    // chill the sea to 5°C
+            for (int x = 10; x < 30; ++x)
+                cold.terrain.temperature[std::size_t(y) * cold.terrain.w + x] = 50;
+        const Vec2 sea{11 * 16, 6 * 16 + 8};
+        const EntityId cs = mk_sapient(cold, sea);                  // already immersed
+        const EntityId ws = mk_sapient(warm, sea);
+        const std::int64_t cc = swim_stroke_cost(cold, *cold.find(cs), sea);
+        const std::int64_t cw = swim_stroke_cost(warm, *warm.find(ws), sea);
+        std::printf("  cold water: stroke cost cold=%lld warm=%lld\n",
+                    (long long)cc, (long long)cw);
+        CHECK(cc > cw);                                            // 32°C below set-point costs strokes
+        // same immersion, same ticks: the cold sea drains body_temp faster.
+        // dt=30 batches give the pull room to matter (per-tick moves are
+        // rate-limited to 4 deciC, so short batches all look identical).
+        const PropId bt = tpid(cold, "body_temp");
+        const std::int64_t bt0 = cold.prop_int(*cold.find(cs), bt, 370);
+        cold.advance_ticks_for_test(30);
+        warm.advance_ticks_for_test(30);
+        const std::int64_t drop_c = bt0 - cold.prop_int(*cold.find(cs), bt, bt0);
+        const std::int64_t drop_w = bt0 - warm.prop_int(*warm.find(ws), bt, bt0);
+        std::printf("  immersion: body_temp drop cold=%lld warm=%lld\n",
+                    (long long)drop_c, (long long)drop_w);
+        CHECK(drop_c > drop_w);                                    // depth-scaled immersion chill
+        // a sailor is NOT immersed: aboard a craft the deep-water bonus is off
+        {
+            World s = maritime_world(39, 20, 100);
+            for (int y = 0; y < s.terrain.h; ++y)
+                for (int x = 10; x < 30; ++x)
+                    s.terrain.temperature[std::size_t(y) * s.terrain.w + x] = 200;
+            const EntityId pax = mk_sapient(s, sea);
+            const EntityId cork = s.create_entity("composite", kNoMaterial, sea, PropertyBag{});
+            s.relate(pax, "aboard", cork);
+            const PropId btt = tpid(s, "body_temp");
+            const std::int64_t b0 = s.prop_int(*s.find(pax), btt, 370);
+            s.advance_ticks_for_test(30);
+            const std::int64_t aboard_drop = b0 - s.prop_int(*s.find(pax), btt, b0);
+            // same 20°C water, same ticks: a swimmer in it chills deeper
+            World t = maritime_world(40, 20, 100);
+            for (int y = 0; y < t.terrain.h; ++y)
+                for (int x = 10; x < 30; ++x)
+                    t.terrain.temperature[std::size_t(y) * t.terrain.w + x] = 200;
+            const EntityId swim = mk_sapient(t, sea);
+            const std::int64_t t0 = t.prop_int(*t.find(swim), btt, 370);
+            t.advance_ticks_for_test(30);
+            const std::int64_t swim_drop = t0 - t.prop_int(*t.find(swim), btt, t0);
+            std::printf("  20°C water: aboard drop=%lld swimmer drop=%lld\n",
+                        (long long)aboard_drop, (long long)swim_drop);
+            CHECK(swim_drop > aboard_drop);
+        }
+    }
+    // ---- determinism of the whole maritime path -----------------------------------
+    {
+        auto run = [] {
+            World d = maritime_world(37, 4, 100);
+            const EntityId s2 = mk_sapient(d, {9 * 16 + 12, 6 * 16 + 8});
+            for (int i = 0; i < 10; ++i) d.interact(mk_move(s2, {16 * 16, 6 * 16 + 8}, true));
+            return d.state_hash();
+        };
+        CHECK(run() == run());
+    }
+}
+
+// ---- Phase 17: trophic web, seasonal migration & apex predators -------------
+// Hand-built land world with a real forage gradient: west cold/dry,
+// east warm/wet. All land (no water) so range drift never swims.
+static World eco_world(std::uint64_t seed) {
+    World w(seed, "data");
+    w.ruleset |= World::kRulePrimordial;   // awake animals resist being eaten
+    TerrainGrid& t = w.terrain;
+    t.w = 48; t.h = 16; t.cell = 16; t.ox = 0; t.oy = 0;
+    const std::size_t n = std::size_t(t.w) * t.h;
+    t.elevation.assign(n, 300);
+    t.moisture.assign(n, 800); t.temperature.assign(n, 300);
+    t.water.assign(n, 0); t.vegetation.assign(n, 800); t.slope.assign(n, 0);
+    t.wind_x.assign(n, 0); t.wind_y.assign(n, 0);
+    t.water_table.assign(n, 5); t.traffic_wear.assign(n, 0);
+    // smooth west->east gradient: cold/dry west, warm/wet east — every
+    // step east improves migrant_herd's declared-band fit until it plateaus
+    for (int y = 0; y < t.h; ++y)
+        for (int x = 0; x < t.w; ++x) {
+            const std::size_t i = std::size_t(y) * t.w + x;
+            t.temperature[i] = std::max<std::int32_t>(100, 480 - x * 8);
+            t.moisture[i] = std::min<std::int32_t>(1000, 300 + x * 12);
+        }
+    for (int y = 0; y < t.h; ++y)
+        for (int x = 0; x < t.w; ++x) w.gen_cells_.insert({x, y});
+    return w;
+}
+static EntityId mk_fauna(World& w, const char* kind, Vec2 pos) {
+    const SpeciesDef* sp = w.species.find_name(kind);
+    const EntityId id = w.create_entity(kind, sp ? sp->material : kNoMaterial,
+                                        pos, sp ? sp->props : PropertyBag{});
+    // genome carriers are the ones minds can form around — seed the same
+    // loci worldgen would so promotion/reproduction behave normally.
+    if (sp) for (const PropId g : sp->genes)
+        if (w.find(id)) w.find(id)->genome.set(g, 500);
+    return id;
+}
+static void eco_quiet(Entity& e, World& w) {
+    // test dummy metabolism: survive the scenario without starving
+    tseti(e, w, "metabolism", 100);
+    tseti(e, w, "hunger", 0); tseti(e, w, "thirst", 0); tseti(e, w, "fatigue", 0);
+}
+
+static void test_trophic_ecology_seasons_and_apex() {
+    // ---- schema: trophic props are data, parsed onto species + entities ----
+    {
+        World w(11, "data");
+        for (const char* k : {"migrant_herd", "pack_stalker", "ridge_apex",
+                              "shore_reaver", "commensal_rat"})
+            CHECK(w.species.find_name(k) != nullptr);
+        const EntityId h = mk_fauna(w, "migrant_herd", {100, 100});
+        CHECK(w.prop_int(*w.find(h), tpid(w, "trophic_tier"), -1) == 1);
+        CHECK(w.prop_int(*w.find(h), tpid(w, "migration_drive"), 0) == 600);
+        CHECK(w.prop_int(*w.find(h), tpid(w, "herd_cohesion"), 0) == 700);
+        const EntityId apex = mk_fauna(w, "ridge_apex", {200, 100});
+        CHECK(w.prop_int(*w.find(apex), tpid(w, "prey_tier_max"), 0) == 3);
+        CHECK(w.prop_int(*w.find(apex), tpid(w, "activity_phase"), 0) == 2);
+        const EntityId g = mk_fauna(w, "grazer", {150, 100});
+        CHECK(w.prop_int(*w.find(g), tpid(w, "trophic_tier"), -1) == 1);
+        const EntityId s = mk_sapient(w, {120, 100});
+        CHECK(w.prop_int(*w.find(s), tpid(w, "trophic_tier"), -1) == 3);
+    }
+    // ---- seasonal migration: herd drifts up the forage gradient ------------
+    {
+        World w = eco_world(12);
+        const EntityId h = mk_fauna(w, "migrant_herd", {4 * 16, 8 * 16});
+        eco_quiet(*w.find(h), w);
+        const Vec2 p0 = w.find(h)->pos;
+        const EventId led0 = w.ledger.next_id();
+        w.advance_ticks_for_test(400);
+        const Vec2 p1 = w.find(h)->pos;
+        std::printf("  migration: herd (%d,%d) -> (%d,%d)\n",
+                    p0.x, p0.y, p1.x, p1.y);
+        CHECK(w.find(h)->alive);
+        CHECK(p1.x > p0.x + 96);                    // east up the gradient
+        CHECK(p1.x < w.terrain.w * w.terrain.cell); // stayed on the map
+        // pure range drift must still be ledgered: an ecology event naming h
+        bool drift_led = false;
+        for (EventId i = led0; i < w.ledger.next_id(); ++i) {
+            const CausalEvent* ev = w.ledger.find(i);
+            if (ev && ev->action == "ecology" &&
+                std::find(ev->participants.begin(), ev->participants.end(), h)
+                    != ev->participants.end())
+                drift_led = true;
+        }
+        CHECK(drift_led);
+        // batch-exact: 400 at once == 40 x 10 stepped (stateless schedule)
+        World b = eco_world(12);
+        const EntityId h2 = mk_fauna(b, "migrant_herd", {4 * 16, 8 * 16});
+        eco_quiet(*b.find(h2), b);
+        for (int i = 0; i < 40; ++i) b.advance_ticks_for_test(10);
+        CHECK(b.find(h2)->pos == p1);
+    }
+    // ---- flora seasonality: winter slows declared-dormant regrowth ---------
+    {
+        auto fruit_after = [](std::uint64_t pre) {
+            World w = eco_world(13);
+            const SpeciesDef* bush = w.species.find_name("berry_bush");
+            // east side: warm/wet enough that env-scaled regrowth is > 0
+            const EntityId b = w.create_entity(bush->name, bush->material,
+                                               {26 * 16, 8 * 16}, bush->props);
+            w.advance_ticks_for_test(pre);                    // move the clock
+            tseti(*w.find(b), w, "fruit_count", 0);           // strip AFTER pre
+            tseti(*w.find(b), w, "fruit_credit", 0);
+            w.advance_ticks_for_test(200);
+            return w.prop_int(*w.find(b), tpid(w, "fruit_count"), 0);
+        };
+        const std::int64_t spring = fruit_after(0);        // ticks 0-200: spring
+        const std::int64_t winter = fruit_after(2100);     // ticks 2100-2300: winter
+        std::printf("  flora: fruit_count spring=%lld winter=%lld\n",
+                    (long long)spring, (long long)winter);
+        CHECK(spring > 0);
+        CHECK(winter < spring);                            // dormant_growth 300 vs 1000
+    }
+    // ---- predation: stalker runs down grazer, ignores sapient ---------------
+    {
+        World w = eco_world(14);
+        // east side: mild temperatures — no heat/cold damage over the run
+        const EntityId s = mk_sapient(w, {15 * 16, 8 * 16}, false);  // inert tier-3 target
+        eco_quiet(*w.find(s), w);                             // don't starve mid-test
+        const EntityId prey = mk_fauna(w, "grazer", {17 * 16, 8 * 16});
+        const EntityId pred = mk_fauna(w, "pack_stalker", {16 * 16, 8 * 16});
+        eco_quiet(*w.find(prey), w);
+        Entity* pe = w.find(pred);
+        eco_quiet(*pe, w);
+        tseti(*pe, w, "hunger", 600);                       // a hungry hunter
+        tseti(*pe, w, "activity_phase", 0);                 // hunt any hour (test)
+        w.mind(prey); w.mind(pred);
+        {   // sanity: a live grazer must resist being eaten outright
+            const EntityId probe_prey = mk_fauna(w, "grazer", {18 * 16, 8 * 16});
+            InteractionContext probe;
+            probe.actor = pred; probe.targets = {probe_prey};
+            probe.parameters.action = "consume"; probe.parameters.ticks = 2;
+            CHECK(!w.interact(probe).completed);
+        }
+        std::int64_t strikes_on_prey = 0, pred_on_sapient = 0;
+        for (int c = 0; c < 1200 && w.find(prey)->alive; ++c) {
+            const EventId e0 = w.ledger.next_id();
+            autonomous_cycle(w, nullptr);
+            for (EventId i = e0; i < w.ledger.next_id(); ++i) {
+                const CausalEvent* ev = w.ledger.find(i);
+                if (!ev || ev->failed || ev->action != "impact") continue;
+                const bool has_pred = std::find(ev->participants.begin(),
+                                                ev->participants.end(), pred)
+                                      != ev->participants.end();
+                const bool has_prey = std::find(ev->participants.begin(),
+                                                ev->participants.end(), prey)
+                                      != ev->participants.end();
+                const bool has_sap = std::find(ev->participants.begin(),
+                                               ev->participants.end(), s)
+                                     != ev->participants.end();
+                if (has_pred && has_prey) ++strikes_on_prey;
+                if (has_pred && has_sap) ++pred_on_sapient;
+            }
+        }
+        CHECK(strikes_on_prey >= 3);   // a real hunt: several bites, not one lucky hit
+        CHECK(pred_on_sapient == 0);   // tier gate: mid predator can't touch tier-3 sapients
+        // apex reaches sapients: shore_reaver (tier 5, ptm 4) vs sapient (3)
+        World a = eco_world(15);
+        const EntityId sp = mk_sapient(a, {15 * 16, 8 * 16}, false);
+        eco_quiet(*a.find(sp), a);
+        const EntityId rev = mk_fauna(a, "shore_reaver", {17 * 16, 8 * 16});
+        Entity* re = a.find(rev);
+        eco_quiet(*re, a);
+        tseti(*re, a, "hunger", 600);
+        tseti(*re, a, "activity_phase", 0);
+        a.mind(rev);
+        const std::int64_t sp_i0 = a.prop_int(*a.find(sp), tpid(a, "integrity"), 1000);
+        bool apex_struck = false;
+        for (int c = 0; c < 400 && !apex_struck; ++c) {
+            const EventId e0 = a.ledger.next_id();
+            autonomous_cycle(a, nullptr);
+            for (EventId i = e0; i < a.ledger.next_id(); ++i) {
+                const CausalEvent* ev = a.ledger.find(i);
+                if (ev && !ev->failed && ev->action == "impact" &&
+                    !ev->participants.empty() && ev->participants.front() == rev)
+                    apex_struck = true;
+            }
+        }
+        std::printf("  apex: struck_sapient=%d integrity %lld->%lld\n",
+                    int(apex_struck), (long long)sp_i0,
+                    (long long)a.prop_int(*a.find(sp), tpid(a, "integrity"), -1));
+        CHECK(apex_struck);                                   // tier 3 is within ptm 4
+        // ...but a mid-tier predator cannot take a sapient (ptm 1 < tier 3)
+        World m = eco_world(16);
+        const EntityId sp2 = mk_sapient(m, {15 * 16, 8 * 16}, false);
+        eco_quiet(*m.find(sp2), m);
+        const EntityId pk = mk_fauna(m, "pack_stalker", {16 * 16, 8 * 16});
+        Entity* ke = m.find(pk);
+        eco_quiet(*ke, m);
+        tseti(*ke, m, "hunger", 600);
+        tseti(*ke, m, "activity_phase", 0);
+        m.mind(pk);
+        bool mid_struck_sapient = false;
+        for (int c = 0; c < 300 && !mid_struck_sapient; ++c) {
+            const EventId e0 = m.ledger.next_id();
+            autonomous_cycle(m, nullptr);
+            for (EventId i = e0; i < m.ledger.next_id(); ++i) {
+                const CausalEvent* ev = m.ledger.find(i);
+                if (ev && !ev->failed && ev->action == "impact" &&
+                    !ev->participants.empty() && ev->participants.front() == pk)
+                    mid_struck_sapient = true;
+            }
+        }
+        CHECK(!mid_struck_sapient);                            // tier gate held
+    }
+}
+
+// ---------- Phase 18: domestication, agriculture & specialization -------------
+// All thresholds are species/material/process DATA — no species or material
+// name appears in engine code. Taming is repeated share-feeding; the bond
+// is a `bonded` relation; yields and alerts run on stateless credit
+// schedules inside ecology_tick (batch-exact under dormant LOD).
+static void test_domestication_agriculture_metallurgy() {
+    // ---- schema: Phase 18 content is declarative ----------------------------
+    {
+        World w(51, "data");
+        for (const char* k : {"trail_hound", "dairy_beast", "fiber_beast",
+                              "draft_beast", "cultivated_grain",
+                              "cultivated_pulse"})
+            CHECK(w.species.find_name(k) != nullptr);
+        const SpeciesDef* db = w.species.find_name("dairy_beast");
+        CHECK(db != nullptr);
+        const PropId p_wild = tpid(w, "wildness");
+        const EntityId d = mk_fauna(w, "dairy_beast", {100, 100});
+        CHECK(w.prop_int(*w.find(d), p_wild, -1) == 750);
+        CHECK(w.prop_int(*w.find(d), tpid(w, "tameability"), -1) == 800);
+        CHECK(w.prop_int(*w.find(d), tpid(w, "milk_yield"), -1) == 9);
+        CHECK(w.prop_int(*w.find(d), tpid(w, "bond_threshold"), -1) == 300);
+        // wildness is a gene locus -> tameness is heritable
+        bool wild_locus = false;
+        for (const PropId g : db->genes) if (g == p_wild) wild_locus = true;
+        CHECK(wild_locus);
+        for (const char* m : {"milk", "wool", "wool_cloth", "grain", "pulse",
+                              "tin_ore", "bronze", "iron_ingot"})
+            CHECK(w.materials.find_name(m) != nullptr);
+        const MaterialDef* tin = w.materials.find_name("tin_ore");
+        CHECK(tin != nullptr);
+        const PropId p_smelt = tpid(w, "smelt_temp");
+        const auto sit = tin->props.find(p_smelt);
+        CHECK(sit != tin->props.end() && sit->second.i == 12000);
+        CHECK(w.processes.find("smelt_bronze") != nullptr);
+        CHECK(w.processes.find("smelt_iron") != nullptr);
+        CHECK(w.processes.find("weave_wool") != nullptr);
+    }
+
+    // ---- taming: share-feed -> wildness decay -> bond -> follow -> milk -----
+    {
+        World w = eco_world(52);
+        const EntityId s = mk_sapient(w, {10 * 16, 8 * 16}, false);
+        eco_quiet(*w.find(s), w);
+        const EntityId a = mk_fauna(w, "dairy_beast", {14 * 16, 8 * 16});
+        eco_quiet(*w.find(a), w);
+        const PropId p_wild = tpid(w, "wildness");
+        const PropId p_qty = tpid(w, "quantity");
+        CHECK(w.prop_int(*w.find(a), p_wild, -1) == 750);
+        // each share is one meal: wildness falls by tameability-scaled steps
+        for (int i = 0; i < 10; ++i) {
+            tseti(*w.find(s), w, "quantity", 100);
+            const InteractionResult r = w.interact(mk_ctx(s, {a}, "share", 0));
+            CHECK(r.completed);
+        }
+        const std::int64_t wv = w.prop_int(*w.find(a), p_wild, -1);
+        CHECK(wv <= 300);                                    // at/below threshold
+        CHECK(!w.relations_of(a, "bonded").empty());         // bond edge exists
+        // bonded follow: walk the partner away, the beast closes the gap
+        const Vec2 ap = w.find(a)->pos;
+        w.find(s)->pos = {ap.x + 240, ap.y};
+        w.spatial.move(s, w.find(s)->pos);
+        w.advance_ticks_for_test(600);
+        const std::int64_t d2now = dist2(w.find(a)->pos, w.find(s)->pos);
+        CHECK(d2now < 240LL * 240LL / 4);                    // closed most of it
+        // milk yield: bonded + fed -> `milk` material entities appear
+        w.advance_ticks_for_test(500);
+        int milk_n = 0;
+        for (const auto& ep : w.entities) {
+            const Entity& e = *ep;
+            if (e.alive && e.material == w.materials.id_of("milk")) ++milk_n;
+        }
+        CHECK(milk_n >= 1);
+    }
+
+    // ---- watchdog: bonded hound scent-alerts its partner's mind ------------
+    {
+        World w = eco_world(53);
+        const EntityId s = mk_sapient(w, {15 * 16, 8 * 16});
+        eco_quiet(*w.find(s), w);
+        const EntityId h = mk_fauna(w, "trail_hound", {16 * 16, 8 * 16});
+        eco_quiet(*w.find(h), w);
+        w.relate(h, "bonded", s);
+        // apex within scent_alert_radius (700) but outside its own hunt reach
+        const EntityId apex = mk_fauna(w, "ridge_apex", {20 * 16, 8 * 16});
+        eco_quiet(*w.find(apex), w);
+        w.advance_ticks_for_test(80);
+        const AgentMind* m = w.find_mind(s);
+        CHECK(m != nullptr);
+        const Belief* pb = m->find_belief("peril:predator_scent");
+        CHECK(pb != nullptr && pb->confidence > 0);
+    }
+
+    // ---- agriculture: sow -> growth gate -> fruiting; irrigation ------------
+    {
+        World w = eco_world(54);
+        // east side: warm + wet — fruiting env is favourable
+        PropertyBag sb;
+        sb.set(tpid(w, "sprout_target"), Value::text("cultivated_grain"));
+        const EntityId seed = w.create_entity("dormant_seed",
+            w.materials.id_of("dormant_seed"), {30 * 16, 8 * 16}, sb);
+        const EntityId s = mk_sapient(w, {30 * 16 + 8, 8 * 16 + 8}, false);
+        eco_quiet(*w.find(s), w);
+        const InteractionResult r = w.interact(mk_ctx(s, {seed}, "sow", 0));
+        CHECK(r.completed);
+        CHECK(!r.spawned.empty());
+        const EntityId crop = r.spawned.back();
+        const Entity* ce = w.find(crop);
+        CHECK(ce != nullptr && ce->kind_name == "cultivated_grain");
+        CHECK(w.prop_int(*ce, tpid(w, "cultivated"), -1) == 1);
+        // sow commits 1 tick of drift, so growth is already 1, not 0
+        CHECK(w.prop_int(*ce, tpid(w, "growth"), -1) <= 1);
+        CHECK(w.prop_int(*ce, tpid(w, "fruit_count"), -1) == 0);
+        // juvenile: ~100 ticks of growth, still no fruit (growth_ticks=300)
+        w.advance_ticks_for_test(100);
+        const std::int64_t g1 = w.prop_int(*w.find(crop), tpid(w, "growth"), -1);
+        CHECK(g1 >= 100 && g1 < 300);
+        CHECK(w.prop_int(*w.find(crop), tpid(w, "fruit_count"), -1) == 0);
+        // mature: growth clamps at growth_ticks and fruit starts to set
+        w.advance_ticks_for_test(400);
+        CHECK(w.prop_int(*w.find(crop), tpid(w, "growth"), -1) == 300);
+        CHECK(w.prop_int(*w.find(crop), tpid(w, "fruit_count"), -1) > 0);
+        // irrigation: fails with no water near the plant...
+        const EntityId dry = w.create_entity("cultivated_pulse",
+            w.materials.id_of("living_wood"), {2 * 16, 8 * 16},
+            w.species.find_name("cultivated_pulse")->props);
+        // ...and a watered twin mid-map fruits faster than its dry sibling
+        const EntityId wet = w.create_entity("cultivated_pulse",
+            w.materials.id_of("living_wood"), {15 * 16 + 8, 8 * 16 + 8},
+            w.species.find_name("cultivated_pulse")->props);
+        for (EntityId p : {dry, wet}) {
+            tseti(*w.find(p), w, "fruit_count", 0);
+            tseti(*w.find(p), w, "fruit_credit", 0);
+            tseti(*w.find(p), w, "growth", 260);      // mature: isolate fruiting
+        }
+        w.find(s)->pos = {2 * 16 + 8, 8 * 16 + 8};
+        w.spatial.move(s, w.find(s)->pos);
+        InteractionResult ir = w.interact(mk_ctx(s, {dry}, "irrigate", 0));
+        CHECK(!ir.completed);                               // no water within 6 cells
+        // water within reach of the wet twin only
+        w.terrain.water[w.terrain.index({13 * 16, 8 * 16})] = 1;
+        w.find(s)->pos = {15 * 16 + 8, 8 * 16 + 8};
+        w.spatial.move(s, w.find(s)->pos);
+        ir = w.interact(mk_ctx(s, {wet}, "irrigate", 0));
+        CHECK(ir.completed);
+        CHECK(w.prop_int(*w.find(wet), tpid(w, "irrigation_credit"), -1) > 0);
+        w.advance_ticks_for_test(300);
+        const std::int64_t f_wet = w.prop_int(*w.find(wet), tpid(w, "fruit_count"), -1);
+        const std::int64_t f_dry = w.prop_int(*w.find(dry), tpid(w, "fruit_count"), -1);
+        CHECK(f_wet > f_dry);                    // watered soil out-yields rain-fed
+    }
+
+    // ---- granary: sealed enclosure slows contained spoilage -----------------
+    {
+        World w(55, "data");
+        const PropId p_seal = tpid(w, "granary_seal");
+        const PropId p_cont = tpid(w, "contained");
+        const PropId p_integ = tpid(w, "integrity");
+        const PropId p_dec = tpid(w, "decay_rate");
+        const PropId p_dcred = tpid(w, "decay_credit");
+        PropertyBag eb;
+        eb.set(p_seal, Value::integer(800));
+        const EntityId enc = w.create_entity("enclosure", kNoMaterial,
+                                             {100, 100}, eb);
+        auto mkfood = [&](Vec2 p, bool inside) {
+            PropertyBag fb;
+            fb.set(p_integ, Value::integer(1000));
+            fb.set(p_dec, Value::integer(50));
+            fb.set(p_dcred, Value::integer(0));
+            if (inside) fb.set(p_cont, Value::boolean(true));
+            const EntityId f = w.create_entity("grain",
+                w.materials.id_of("grain"), p, fb);
+            if (inside) w.relate(f, "part_of", enc);
+            return f;
+        };
+        const EntityId sealed = mkfood({100, 100}, true);
+        const EntityId open_ = mkfood({140, 100}, false);
+        w.advance_ticks_for_test(200);
+        const std::int64_t is = w.prop_int(*w.find(sealed), p_integ, -1);
+        const std::int64_t io = w.prop_int(*w.find(open_), p_integ, -1);
+        CHECK(is > io);                     // dry store preserves the surplus
+    }
+
+    // ---- metallurgy: new smelt/weave recipes actually run --------------------
+    {
+        World w(56, "data");
+        const MaterialId tin = w.materials.id_of("tin_ore");
+        const MaterialId cu = w.materials.id_of("copper_ore");
+        const MaterialId ch = w.materials.id_of("charcoal");
+        const PropId qty = tpid(w, "quantity");
+        const PropId temp = tpid(w, "temperature");
+        const EntityId worker = w.create_entity("worker", kNoMaterial, {50, 50});
+        PropertyBag o1, o2, f1, heat;
+        o1.set(qty, Value::integer(200)); o2.set(qty, Value::integer(120));
+        f1.set(qty, Value::integer(60));
+        heat.set(temp, Value::integer(20000));   // 2000°C: full smelt efficiency
+        const EntityId e1 = w.create_entity("ore", cu, {60, 50}, o1);
+        const EntityId e2 = w.create_entity("ore", tin, {61, 50}, o2);
+        const EntityId ef = w.create_entity("fuel", ch, {55, 50}, f1);
+        const EntityId eh = w.create_entity("heater", kNoMaterial, {52, 50}, heat);
+        const InteractionResult r = w.interact(
+            mk_ctx(worker, {e1, e2, ef, eh}, "process", 0, "smelt_bronze"));
+        CHECK(r.completed);
+        std::int64_t bronze_q = 0;
+        for (EntityId sid : r.spawned) {
+            const Entity* s = w.find(sid);
+            if (s && s->material == w.materials.id_of("bronze"))
+                bronze_q += w.prop_int(*s, qty, 0);
+        }
+        CHECK(bronze_q == 240);
+        // weave: wool -> wool_cloth, no heat needed
+        PropertyBag wl;
+        wl.set(qty, Value::integer(60));
+        const EntityId wool = w.create_entity("wool", w.materials.id_of("wool"),
+                                              {70, 50}, wl);
+        const InteractionResult wr = w.interact(
+            mk_ctx(worker, {wool}, "process", 0, "weave_wool"));
+        CHECK(wr.completed);
+        bool cloth = false;
+        for (EntityId sid : wr.spawned) {
+            const Entity* s = w.find(sid);
+            if (s && s->material == w.materials.id_of("wool_cloth")) cloth = true;
+        }
+        CHECK(cloth);
+    }
+
+    // ---- determinism: identical scenarios hash identically ------------------
+    {
+        auto run = [](std::uint64_t seed) {
+            World w = eco_world(seed);
+            const EntityId s = mk_sapient(w, {10 * 16, 8 * 16}, false);
+            eco_quiet(*w.find(s), w);
+            const EntityId a = mk_fauna(w, "dairy_beast", {14 * 16, 8 * 16});
+            eco_quiet(*w.find(a), w);
+            for (int i = 0; i < 6; ++i) {
+                tseti(*w.find(s), w, "quantity", 100);
+                w.interact(mk_ctx(s, {a}, "share", 0));
+            }
+            w.advance_ticks_for_test(300);
+            return w.state_hash();
+        };
+        CHECK(run(57) == run(57));
+    }
+}
+
+// Phase 19: two-tier physics cognition — qualitative phenomena, emergent
+// mathematics with indigenous notation, quantitative laws proven by
+// measurement, treatise transmission, and planner use of the parameter.
+static void test_quantitative_cognition_and_notation() {
+    // ---- indigenous notation: deterministic, legal bases, no digits ------
+    {
+        std::set<std::int64_t> bases;
+        for (std::int64_t l = 1; l <= 64; ++l)
+            bases.insert(math_base_of(l, 1234));
+        CHECK(bases.size() >= 1 && bases.size() <= 4);
+        for (std::int64_t b : bases)
+            CHECK(b == 8 || b == 10 || b == 12 || b == 20);
+        const std::string r = math_render(7, 2024, 99);
+        CHECK(r.find_first_of("0123456789") == std::string::npos);
+        CHECK(r == math_render(7, 2024, 99));               // deterministic
+        CHECK(math_base_of(7, 99) == math_base_of(7, 99));
+        // different tongues may share a base but render differently enough
+        // to be distinguishable glyph streams
+        bool any_diff = false;
+        for (std::int64_t l = 1; l <= 12 && !any_diff; ++l)
+            any_diff = math_render(l, 555, 99) != math_render(7, 555, 99);
+        CHECK(any_diff);
+    }
+
+    // ---- emergence: share-loads -> phenomenon -> math:ratio -> qlaw ------
+    World w(67, "data");
+    const EntityId s = mk_sapient(w, {100, 100});
+    tseti(*w.find(s), w, "mind_abstraction_gain", 1500);
+    tseti(*w.find(s), w, "mass", 70000);
+    tseti(*w.find(s), w, "energy", 90000000);
+    // a composite "hull" the scholar loads: lift 200kg, holds trade units
+    PropertyBag cp;
+    cp.set(tpid(w, "quantity"), Value::integer(0));
+    cp.set(tpid(w, "float_capacity"), Value::integer(200000));
+    const EntityId hull = w.create_entity("composite",
+        w.materials.id_of("living_wood"), {112, 100}, cp);
+    // ~115 successful loads: qualitative recognition + quantitative need
+    for (int i = 0; i < 115; ++i) {
+        tseti(*w.find(s), w, "quantity", 100);
+        w.interact(mk_ctx(s, {hull}, "share", 0));
+    }
+    const AgentMind* sm = w.find_mind(s);
+    CHECK(sm != nullptr);
+    CHECK(sm->find_belief("phenomenon:buoyancy") != nullptr);
+    CHECK(sm->find_belief("math:ratio") != nullptr);        // math invented
+    // proven law: safe load = (200000 - 70000) / 1000 = 130 units
+    CHECK(qlaw_param(*sm, "buoyancy") == 130);
+    const Belief* qb = sm->find_belief("qlaw:buoyancy:p130");
+    CHECK(qb && qb->status == BeliefStatus::Verified);
+
+    // ---- trajectory law: measured off the hardest remembered material ---
+    EntityId anvil = w.create_entity("rock",
+        w.materials.id_of("granite"), {105, 100});
+    auto revive = [&] {   // thousands of process ticks would starve the scholar
+        Entity& se = *w.find(s);
+        tseti(se, w, "energy", 90000000); tseti(se, w, "hunger", 0);
+        tseti(se, w, "thirst", 0);         tseti(se, w, "integrity", 1000);
+        tseti(se, w, "blood_volume", 1000);
+    };
+    for (int i = 0; i < 115; ++i) {
+        if (!w.find(anvil)->alive)                    // spent anvils get replaced
+            anvil = w.create_entity("rock",
+                w.materials.id_of("granite"), {105, 100});
+        revive();
+        w.interact(mk_ctx(s, {anvil}, "impact", 100));
+    }
+    sm = w.find_mind(s);
+    const std::int64_t tq = qlaw_param(*sm, "trajectory");
+    CHECK(tq > 0);                                            // hardness-derived
+    CHECK(sm->find_belief("math:geometry") != nullptr);
+
+    // ---- smelt law: fuel share of the richest known recipe ---------------
+    const PropId qty = tpid(w, "quantity");
+    const PropId temp = tpid(w, "temperature");
+    const EntityId cu = w.create_entity("ore", w.materials.id_of("copper_ore"),
+        {90, 90}, [&]{ PropertyBag b; b.set(qty, Value::integer(300000)); return b; }());
+    const EntityId ti = w.create_entity("ore", w.materials.id_of("tin_ore"),
+        {91, 90}, [&]{ PropertyBag b; b.set(qty, Value::integer(300000)); return b; }());
+    const EntityId fu = w.create_entity("fuel", w.materials.id_of("charcoal"),
+        {92, 90}, [&]{ PropertyBag b; b.set(qty, Value::integer(300000)); return b; }());
+    PropertyBag hb; hb.set(temp, Value::integer(20000));
+    const EntityId heat = w.create_entity("heater", kNoMaterial, {93, 90}, hb);
+    for (int i = 0; i < 115; ++i) {
+        // restock ore/fuel and stoke the furnace — process consumes them
+        for (EntityId m : {cu, ti, fu})
+            tseti(*w.find(m), w, "quantity", 300000);
+        tseti(*w.find(heat), w, "temperature", 20000);
+        revive();
+        w.interact(mk_ctx(s, {cu, ti, fu, heat}, "process", 0, "smelt_bronze"));
+    }
+    sm = w.find_mind(s);
+    const std::int64_t sq = qlaw_param(*sm, "smelt");
+    CHECK(sq > 0);                       // 60/(200+120+60) -> 157 permille
+
+    // ---- planner: parameters.force caps the transferred load ------------
+    {
+        const EntityId dock = w.create_entity("composite",
+            w.materials.id_of("living_wood"), {108, 100}, cp);
+        // law-level: a caller that knows the law asks for exactly 130
+        revive();
+        w.find(s)->pos = {100, 100};
+        tseti(*w.find(s), w, "quantity", 500);
+        tseti(*w.find(dock), w, "quantity", 0);
+        CHECK(w.interact(mk_ctx(s, {dock}, "share", 130)).completed);
+        CHECK(w.prop_int(*w.find(s), qty, -1) == 370);
+        CHECK(w.prop_int(*w.find(dock), qty, -1) == 130);
+        // driver-level: quantum_step picks the remembered hull and loads
+        // the proven amount autonomously
+        tseti(*w.find(s), w, "quantity", 500);
+        tseti(*w.find(s), w, "hunger", 0); tseti(*w.find(s), w, "thirst", 0);
+        const std::int64_t hq0 = w.prop_int(*w.find(hull), qty, -1);
+        DriverState st;
+        autonomous_run(w, 1, &st);
+        CHECK(w.prop_int(*w.find(hull), qty, -1) - hq0 == 130);
+    }
+
+    // ---- treatise: M/P/Q lines carved, imported as halved claims ---------
+    {
+        w.mind(s).discoveries["method:x"] = mk_record("method:x",
+                                                   DiscoveryStatus::Verified);
+        w.find(s)->pos = {100, 100};          // the wanderer returns
+        const EntityId stone = w.create_entity("rock", kNoMaterial, {103, 100});
+        CHECK(w.interact(mk_ctx(s, {stone}, "engrave", 0, "method:x")).completed);
+        const Value* iv = w.prop_of(*w.find(stone), tpid(w, "inscription"));
+        CHECK(iv && iv->type == ValType::Text);
+        if (iv && iv->type == ValType::Text) {
+            CHECK(iv->s.find("M|ratio|") != std::string::npos);
+            CHECK(iv->s.find("P|buoyancy|") != std::string::npos);
+            CHECK(iv->s.find("Q|buoyancy|130|") != std::string::npos);
+        }
+        const EntityId reader = mk_sapient(w, {125, 100});
+        CHECK(w.interact(mk_ctx(reader, {stone}, "read", 0)).completed);
+        const AgentMind* rm = w.find_mind(reader);
+        CHECK(rm != nullptr);
+        const Belief* mt = rm->find_belief("math:ratio");
+        CHECK(mt && mt->confidence > 0 && mt->confidence <= 500);
+        const Belief* pq = rm->find_belief("qlaw:buoyancy:p130");
+        CHECK(pq && pq->status != BeliefStatus::Verified); // claim, not proof
+        CHECK(qlaw_param(*rm, "buoyancy") == 130);           // still usable
+    }
+
+    // ---- determinism -------------------------------------------------------
+    {
+        auto run = [](std::uint64_t seed) {
+            World ww(67 + seed, "data");
+            const EntityId a = mk_sapient(ww, {100, 100});
+            tseti(*ww.find(a), ww, "mind_abstraction_gain", 1500);
+            tseti(*ww.find(a), ww, "energy", 90000000);
+            PropertyBag c2;
+            c2.set(tpid(ww, "quantity"), Value::integer(0));
+            c2.set(tpid(ww, "float_capacity"), Value::integer(200000));
+            const EntityId h2 = ww.create_entity("composite",
+                ww.materials.id_of("living_wood"), {112, 100}, c2);
+            for (int i = 0; i < 60; ++i) {
+                tseti(*ww.find(a), ww, "quantity", 100);
+                ww.interact(mk_ctx(a, {h2}, "share", 0));
+            }
+            ww.advance_ticks_for_test(120);
+            return ww.state_hash();
+        };
+        CHECK(run(0) == run(0));
+    }
+}
+
+static void test_render_snapshot_and_procedural_atlas() {
+    using namespace simlab::render;
+    World w(91, "data");
+    ProceduralAtlas atlas;
+    atlas.build(w);
+    auto mean = [](const Sprite& s, int ch) {
+        long long sum = 0, n = 0;
+        for (std::uint32_t p : s.px) if (p >> 24) { sum += (p >> (16 - 8 * ch)) & 0xFF; ++n; }
+        return n ? sum / n : 0;
+    };
+    // ---- every material: a full tile + an icon, all distinct ----------------
+    std::set<std::uint64_t> digests;
+    for (const MaterialDef& m : w.materials.defs()) {
+        const Sprite* t = atlas.material(m.id);
+        const Sprite* ic = atlas.material_icon(m.id);
+        CHECK(t && t->w == ProceduralAtlas::kTile && t->h == ProceduralAtlas::kTile);
+        CHECK(t && t->opaque_count() == static_cast<std::size_t>(t->w * t->h));
+        CHECK(ic && ic->w == ProceduralAtlas::kIcon && ic->opaque_count() > 40);
+        if (t) digests.insert(t->digest());
+    }
+    CHECK(digests.size() == w.materials.defs().size());          // no two look alike
+    // ---- the art follows the physics ----------------------------------------
+    auto cls = [&](const char* n) { return atlas.look(w.materials.id_of(n))->cls; };
+    for (const char* n : {"copper_metal", "metal_plate", "iron_blade"}) CHECK(cls(n) == MatClass::Metal);
+    for (const char* n : {"granite", "flint", "basalt"}) CHECK(cls(n) == MatClass::Rock);
+    for (const char* n : {"dry_wood", "hardwood"}) CHECK(cls(n) == MatClass::Wood);
+    for (const char* n : {"soil_sand", "soil_loam", "soil_clay"}) CHECK(cls(n) == MatClass::Soil);
+    CHECK(cls("water") == MatClass::Liquid);
+    CHECK(cls("energetic_mix") == MatClass::Energetic);
+    CHECK(atlas.look(w.materials.id_of("nightshade"))->toxic);   // toxicity -> violet
+    CHECK(!atlas.look(w.materials.id_of("wild_berries"))->toxic);
+    {   // metal sheen: the brightest pixel of a metal tile is near-white
+        const Sprite& cu = *atlas.material(w.materials.id_of("copper_metal"));
+        int maxv = 0;
+        for (std::uint32_t p : cu.px) maxv = std::max<int>(maxv, std::min({(p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF}));
+        CHECK(maxv >= 200);
+        const Sprite& ns = *atlas.material(w.materials.id_of("nightshade"));
+        CHECK(mean(ns, 2) > mean(ns, 1));                         // more blue than green: poison
+        const Sprite& wa = *atlas.material(w.materials.id_of("water"));
+        CHECK(mean(wa, 2) > mean(wa, 0));                          // water is blue
+    }
+    // ---- every species: a standee read from its anatomy ---------------------
+    for (const SpeciesDef& sp : w.species.defs()) {
+        const Sprite* s = atlas.species(sp.name);
+        CHECK(s && s->w == ProceduralAtlas::kStandee && s->h == ProceduralAtlas::kStandee);
+        CHECK(s && s->opaque_count() > 40);
+        CHECK(atlas.plan(sp.name) && atlas.plan(sp.name)->flora == !sp.fauna);
+    }
+    if (const BodyPlan* gp = atlas.plan("grazer")) {                // read from its body_part lines
+        CHECK(gp->arms == 2 && gp->legs == 2 && gp->heads == 1 && gp->eyes == 2);
+    }
+    if (const BodyPlan* hp = atlas.plan("sapient")) {                // no anatomy: reach -> hands
+        CHECK(hp->arms == 2 && hp->legs == 2);
+    }
+    CHECK(atlas.plan("boreal_tree")->tree);
+    CHECK(atlas.plan("berry_bush")->fruiting && !atlas.plan("berry_bush")->tree);
+    // ---- fruit dots: exactly proportional to fruit_count / max_fruit ---------
+    {
+        const std::size_t f0 = atlas.fruiting("berry_bush", 0, 40).opaque_count();
+        const std::uint64_t d20 = atlas.fruiting("berry_bush", 20, 40).digest();
+        const std::uint64_t d40 = atlas.fruiting("berry_bush", 40, 40).digest();
+        const std::uint64_t d0 = atlas.fruiting("berry_bush", 0, 40).digest();
+        CHECK(d0 != d20 && d20 != d40);
+        CHECK(atlas.fruiting("berry_bush", 40, 40).opaque_count() >= f0);
+        CHECK(atlas.fruiting("berry_bush", 20, 40).digest() == d20);   // deterministic cache
+    }
+    // ---- engine kinds, weapons, armor, walls, scripts ------------------------
+    for (const char* k : {"inscription", "enclosure", "portal", "remains", "rubble", "deposit",
+                          "residue", "composite", "goods", "person"})
+        CHECK(atlas.kind(k) && atlas.kind(k)->opaque_count() > 20);
+    const MaterialId fl = w.materials.id_of("flint");
+    const std::uint64_t blade = atlas.weapon(900, 0, 0, false, fl).digest();
+    const std::uint64_t mace = atlas.weapon(0, 800, 0, false, fl).digest();
+    const std::uint64_t bow = atlas.weapon(0, 0, 650, false, fl).digest();
+    const std::uint64_t poison = atlas.weapon(900, 0, 0, true, fl).digest();
+    CHECK(blade != mace && mace != bow && blade != bow && blade != poison);
+    CHECK(atlas.armor_overlay(900, w.materials.id_of("metal_plate")).opaque_count() > 0);
+    {   // 47-tile autotiling: 256 neighbour masks collapse to exactly 47 shapes
+        std::set<std::uint64_t> shapes;
+        for (int m = 0; m < 256; ++m) shapes.insert(atlas.wall(static_cast<std::uint8_t>(m), 0, w.materials.id_of("stone")).digest());
+        CHECK(shapes.size() == 47);
+        CHECK(atlas.wall(0x55, 0, w.materials.id_of("stone")).digest() !=
+              atlas.wall(0x55, 3, w.materials.id_of("stone")).digest());   // cracks show
+    }
+    {   // each tribe has its own script; a carving is reproducible
+        CHECK(atlas.glyph(11 * 2654435761u, 0).digest() != atlas.glyph(22 * 2654435761u, 0).digest());
+        CHECK(atlas.glyph_stone(77, "peace|cede:5", false).digest() ==
+              atlas.glyph_stone(77, "peace|cede:5", false).digest());
+        CHECK(atlas.glyph_stone(77, "peace|cede:5", false).digest() !=
+              atlas.glyph_stone(78, "peace|cede:5", false).digest());
+        CHECK(atlas.glyph_stone(77, "peace|cede:5", false).opaque_count() > 100);
+    }
+    CHECK(atlas.bytes() < 8u * 1024u * 1024u);                     // 4GB-machine friendly
+
+    // ---- snapshot + 3-tier fog of war -----------------------------------------
+    World v(92, "data");
+    {
+        TerrainGrid& tg = v.terrain; tg.w = 64; tg.h = 64; tg.cell = 16; tg.ox = 0; tg.oy = 0;
+        const std::size_t n = 64 * 64;
+        tg.elevation.assign(n, 200); tg.moisture.assign(n, 500); tg.temperature.assign(n, 200);
+        tg.water.assign(n, 0); tg.vegetation.assign(n, 300); tg.slope.assign(n, 0);
+        tg.wind_x.assign(n, 0); tg.wind_y.assign(n, 0); tg.water_table.assign(n, 10);
+        tg.traffic_wear.assign(n, 0);
+    }
+    const EntityId scout = mk_person(v, {100, 100});
+    tseti(*v.find(scout), v, "sight_range", 120);
+    tseti(*v.find(scout), v, "language_id", 5);
+    v.mind(scout);
+    PropertyBag eb;
+    eb.set(tpid(v, "footprint_radius"), Value::integer(40));
+    eb.set(tpid(v, "integrity"), Value::integer(900));
+    const EntityId hut = v.create_entity("enclosure", v.materials.id_of("stone"), {130, 110}, eb);
+    const EntityId stranger = mk_person(v, {140, 100});            // walks inside the scouted zone
+    const EntityId far_thing = mk_person(v, {900, 900});
+    const MaterialDef* stone_md = v.materials.find_name("stone");
+    const EntityId rock = v.create_entity("rock", stone_md ? stone_md->id : kNoMaterial, {120, 110}, PropertyBag{});
+    FogOfWar fog;
+    fog.set_mode(FogOfWar::Mode::Tribe, 5);
+    fog.update(v);
+    CHECK(fog.point_fog(v, {100, 100}) == Fog::Visible);
+    CHECK(fog.point_fog(v, {900, 900}) == Fog::Unexplored);
+    const ViewRect all{0, 0, 1024, 1024};
+    const std::uint64_t h0 = v.state_hash();
+    RenderSnapshot s1 = capture(v, all, fog);
+    auto has = [](const RenderSnapshot& s, EntityId id) {
+        for (const EntityView& e : s.entities) if (e.id == id) return &e;
+        return static_cast<const EntityView*>(nullptr);
+    };
+    CHECK(has(s1, hut) && has(s1, hut)->fog == Fog::Visible);
+    CHECK(has(s1, stranger) != nullptr);
+    CHECK(has(s1, far_thing) == nullptr);                            // never seen
+    {   // unexplored cells leak no terrain
+        bool leak = false;
+        for (const CellView& c : s1.cells) if (c.fog == Fog::Unexplored && c.elevation != 0) leak = true;
+        CHECK(!leak);
+    }
+    // the scout walks away (test moves it directly — the viewer never would)
+    v.find(scout)->pos = {700, 700}; v.spatial.move(scout, {700, 700});
+    fog.update(v);
+    CHECK(fog.point_fog(v, {100, 100}) == Fog::Shrouded);
+    CHECK(fog.point_fog(v, {700, 700}) == Fog::Visible);
+    RenderSnapshot s2 = capture(v, all, fog);
+    CHECK(has(s2, hut) && has(s2, hut)->fog == Fog::Shrouded);       // remembered architecture
+    CHECK(has(s2, stranger) == nullptr);                              // motion hidden
+    CHECK(has(s1, rock) && has(s1, rock)->fog == Fog::Visible);
+    CHECK(has(s2, rock) && has(s2, rock)->fog == Fog::Shrouded);     // things stay, frozen as last seen
+    // God Eye sees everything
+    FogOfWar god;
+    god.update(v);
+    RenderSnapshot s3 = capture(v, all, god);
+    CHECK(has(s3, far_thing) && has(s3, stranger));
+    // viewport culling: a small window holds fewer entities
+    RenderSnapshot s4 = capture(v, ViewRect{600, 600, 800, 800}, god);
+    CHECK(s4.entities.size() < s3.entities.size());
+    CHECK(!s4.cells.empty() && s4.cells.size() < s3.cells.size());
+    const std::uint64_t h1 = v.state_hash();                       // after the test's own edits
+    // back-to-front order
+    for (std::size_t i = 1; i < s3.entities.size(); ++i)
+        CHECK(s3.entities[i - 1].pos.y <= s3.entities[i].pos.y);
+    // ---- rendering never perturbs the simulation ------------------------------
+    for (int f = 0; f < 300; ++f) {
+        fog.update(v);
+        RenderSnapshot sf = capture(v, ViewRect{f, f, 512 + f, 512 + f}, fog);
+        for (const EntityView& e : sf.entities)
+            if (!e.species.empty()) (void)atlas.species(e.species);
+    }
+    CHECK(v.state_hash() == h1);
+    (void)h0; (void)atlas.size();
+}
+
+// ==================== CL-1 v29: spiking connectome ============================
+// Neural substrate: integer LIF, sparse spike masks, CSR synapses, delay
+// rings, multi-rate scheduler — all deterministic, no floats, no heap in
+// the tick path.
+static void test_neural_core() {
+    using simlab::BrainModule;
+    auto mk_params = []() {
+        return std::array<std::int16_t, kBrainTractCount>{};
+    };
+
+    // (1) LIF unit: inject -> threshold -> spike -> reset -> refractory -----
+    {
+        BrainNet n;
+        std::array<std::uint16_t, kBrainModuleCount> pops{};
+        pops[static_cast<int>(BrainModule::kBrainstem)] = 64;
+        auto tg = mk_params();
+        n.init(7, 42, pops, 800, -200, 5, 2, 200, 120, tg);
+        CHECK(n.neuron_count == 64);
+        CHECK(n.syn_count > 0);
+        const BrainModuleState& m0 =
+            n.modules[static_cast<int>(BrainModule::kBrainstem)];
+        CHECK(m0.count == 64 && m0.first == 0);
+        n.inject(0, 0, 6000);                    // strong depolarizing kick
+        n.step();
+        // neuron 0 fired: membrane at reset, refractory armed
+        CHECK(n.st[m0.first].membrane == n.gen[m0.first].reset);
+        CHECK(n.st[m0.first].refractory_left > 0);
+        // during refractory it cannot fire again even with huge input
+        const std::int16_t ref_after = n.st[m0.first].refractory_left;
+        n.inject(0, 0, 6000);
+        n.step();
+        CHECK(n.st[m0.first].refractory_left == ref_after - 1 ||
+              n.st[m0.first].refractory_left == 0);
+        CHECK(n.st[m0.first].membrane == n.gen[m0.first].reset);
+    }
+
+    // (2) sparse propagation across a tract: sensory -> thalamus ------------
+    {
+        BrainNet n;
+        std::array<std::uint16_t, kBrainModuleCount> pops{};
+        pops[static_cast<int>(BrainModule::kSensoryCortex)] = 32;
+        pops[static_cast<int>(BrainModule::kThalamus)] = 32;
+        auto tg = mk_params();
+        n.init(11, 7, pops, 800, -200, 5, 2, 200, 120, tg);
+        const BrainModuleState& sen =
+            n.modules[static_cast<int>(BrainModule::kSensoryCortex)];
+        const BrainModuleState& tha =
+            n.modules[static_cast<int>(BrainModule::kThalamus)];
+        n.inject(static_cast<std::uint8_t>(BrainModule::kSensoryCortex),
+                 0, 6000);
+        n.step();   // sensory fires; kicks land in delay rings (delay>=1)
+        // thalamus has not run with the kick yet — measure baseline
+        std::int64_t pre = 0;
+        for (std::uint32_t i = 0; i < tha.count; ++i)
+            pre += std::abs(n.st[tha.first + i].membrane);
+        n.step();   // kicks deliver -> thalamus consumes them this tick
+        std::int64_t post = 0;
+        std::uint32_t nz = 0;
+        for (std::uint32_t i = 0; i < tha.count; ++i) {
+            post += std::abs(n.st[tha.first + i].membrane);
+            if (n.st[tha.first + i].membrane != 0) ++nz;
+        }
+        CHECK(post > pre);          // synaptic current arrived
+        CHECK(nz > 0);              // sparse: only connected targets
+        CHECK(nz < tha.count);      // density < 100% -> not all neurons
+        (void)sen;
+    }
+
+    // (3) determinism: identical (seed, entity, params) -> identical net ----
+    {
+        std::array<std::uint16_t, kBrainModuleCount> pops{};
+        pops[0] = 24; pops[1] = 24; pops[6] = 48; pops[9] = 64;
+        auto tg = mk_params();
+        BrainNet a, b;
+        a.init(99, 1234, pops, 800, -200, 5, 2, 200, 120, tg);
+        b.init(99, 1234, pops, 800, -200, 5, 2, 200, 120, tg);
+        CHECK(a.syn_count == b.syn_count && a.neuron_count == b.neuron_count);
+        CHECK(a.syn == b.syn);          // identical CSR (operator== on POD)
+        for (int k = 0; k < 12; ++k) {
+            a.inject(0, k % 24, 3000);
+            b.inject(0, k % 24, 3000);
+            a.step(); b.step();
+        }
+        bool same = true;
+        for (std::uint32_t i = 0; i < a.neuron_count; ++i) {
+            if (a.st[i].membrane != b.st[i].membrane ||
+                a.st[i].syn_input != b.st[i].syn_input ||
+                a.st[i].refractory_left != b.st[i].refractory_left)
+                same = false;
+        }
+        CHECK(same);
+        CHECK(a.tick == b.tick && a.dropped_kicks == b.dropped_kicks);
+    }
+
+    // (4) multi-rate scheduler: language (period 8) runs on its phase ------
+    {
+        BrainNet n;
+        std::array<std::uint16_t, kBrainModuleCount> pops{};
+        pops[static_cast<int>(BrainModule::kLanguage)] = 24;
+        auto tg = mk_params();
+        n.init(5, 9, pops, 800, -200, 5, 2, 200, 120, tg);
+        const BrainModuleState& lg =
+            n.modules[static_cast<int>(BrainModule::kLanguage)];
+        CHECK(lg.period == 8);
+        for (int k = 0; k < 4; ++k) n.step();
+        // phase = 11 % 8 = 3 -> first run at tick 3
+        CHECK(lg.last_run == 3);
+        for (int k = 0; k < 8; ++k) n.step();
+        CHECK(lg.last_run == 11);
+    }
+
+    // (5) event request coalescing: pending_mask services off-period --------
+    {
+        BrainNet n;
+        std::array<std::uint16_t, kBrainModuleCount> pops{};
+        pops[static_cast<int>(BrainModule::kHippocampus)] = 48;  // period 4
+        auto tg = mk_params();
+        n.init(13, 21, pops, 800, -200, 5, 2, 200, 120, tg);
+        const BrainModuleState& hip =
+            n.modules[static_cast<int>(BrainModule::kHippocampus)];
+        n.request(static_cast<std::uint8_t>(BrainModule::kHippocampus));
+        n.step();   // event forces a run at tick 0 despite period=4
+        CHECK(hip.last_run == 0);
+        CHECK(hip.event_accum == 1);
+    }
+
+    // (6) genome params decode/sanitize round-trip ----------------------------
+    {
+        BrainGenome g = brain_default_genome();
+        CHECK(g.valid && g.slow.size() == kConnectomeBytes);
+        const BrainNetParams p = brainnet_params_of(g);
+        CHECK(p.threshold == 800 && p.reset == -200);
+        CHECK(p.pops[static_cast<int>(BrainModule::kMotorCortex)] == 64);
+        // corrupt lanes get clamped, never UB
+        g.slow[0] = 120; g.slow[12] = 10; g.slow[16] = -50;
+        brainnet_sanitize(g.slow);
+        const BrainNetParams q = brainnet_params_of(g);
+        CHECK(q.pops[0] == 100);          // clamped to max pop
+        CHECK(q.threshold == 320);        // 40*8 floor
+        CHECK(q.ei_permille == 0);        // -50 -> clamped 0
+    }
+
+    // (7) Phase 9 genome params: mod_sens / rollout_budget / profile --------
+    {
+        BrainGenome g = brain_default_genome();
+        BrainNetParams p = brainnet_params_of(g);
+        CHECK(p.mod_sens_pm == 1000);       // slow[45]=125 *8
+        CHECK(p.rollout_budget_pm == 1016); // slow[46]=127 *8
+        CHECK(p.profile == 1);
+        CHECK(p.pops[static_cast<int>(BrainModule::kMotorCortex)] == 64);
+        g.slow[47] = 0;                     // Minimal profile -> 0.5x pops
+        p = brainnet_params_of(g);
+        CHECK(p.pops[static_cast<int>(BrainModule::kMotorCortex)] == 32);
+        CHECK(p.pops[static_cast<int>(BrainModule::kBrainstem)] == 12);
+        g.slow[47] = 2;                     // Full profile -> 1.5x pops
+        p = brainnet_params_of(g);
+        CHECK(p.pops[static_cast<int>(BrainModule::kMotorCortex)] == 96);
+        g.slow[47] = 9;                     // out of range -> sanitized 2? no:
+        brainnet_sanitize(g.slow);          // sanitize clamps to [0,2]
+        CHECK(g.slow[47] == 2);
+        g.slow[45] = -5;                    // negative clamps to 0
+        brainnet_sanitize(g.slow);
+        CHECK(g.slow[45] == 0);
+    }
+
+    // (8) Phase 11: AVX2 LIF path bit-identical to scalar --------------------
+    {
+        std::array<std::uint16_t, kBrainModuleCount> pops{};
+        for (int m = 0; m < kBrainModuleCount; ++m)
+            pops[m] = static_cast<std::uint16_t>(24 + (m % 3));
+        auto tg = mk_params();
+        BrainNet a, b;
+        a.init(77, 555, pops, 800, -200, 5, 2, 200, 120, tg);
+        b.init(77, 555, pops, 800, -200, 5, 2, 200, 120, tg);
+#if defined(__AVX2__)
+        b.avx2 = false;   // force scalar path; a uses AVX2 where compiled
+#endif
+        // identical input stream: mixed inject + steps + plasticity active.
+        // currents span negative..strongly-positive so real spikes fire.
+        for (int k = 0; k < 60; ++k) {
+            const std::int32_t cur =
+                static_cast<std::int32_t>((k * 37) % 9000) - 1000;
+            a.inject(static_cast<std::uint8_t>(k % 12),
+                     static_cast<std::uint32_t>(k * 7) % 24, cur);
+            b.inject(static_cast<std::uint8_t>(k % 12),
+                     static_cast<std::uint32_t>(k * 7) % 24, cur);
+            a.step(); b.step();
+        }
+        CHECK(a.spikes > 0);   // sanity: the stream actually drives spikes
+        bool same = a.tick == b.tick && a.spikes == b.spikes &&
+                    a.dropped_kicks == b.dropped_kicks;
+        for (std::uint32_t i = 0; same && i < a.neuron_count; ++i)
+            same = a.st[i].membrane == b.st[i].membrane &&
+                   a.st[i].syn_input == b.st[i].syn_input &&
+                   a.st[i].refractory_left == b.st[i].refractory_left;
+        CHECK(same);
+        CHECK(a.dw == b.dw);   // STDP deltas identical too
+    }
+}
+
+// 12-module anatomical connectome: populations, tracts, decide, inheritance.
+static void test_anatomical_modules() {
+    // (1) brain_slot grows the full 12-module connectome ----------------------
+    {
+        World w(401, "data");
+        w.brain_shadow = true;
+        if (!w.brains_) w.brains_ = std::make_shared<BrainStore>();
+        const EntityId id = mk_sapient(w, {50, 50});
+        BrainSlot& s = brain_slot(w, *w.brains_, id);
+        const BrainNet& n = s.net;
+        CHECK(n.neuron_count == 440);     // sum of default populations
+        CHECK(n.syn_count > n.neuron_count * 2);
+        // every module populated with its canonical size
+        const int expect[kBrainModuleCount] =
+            {24, 24, 16, 24, 24, 16, 48, 48, 80, 64, 48, 24};
+        for (int m = 0; m < kBrainModuleCount; ++m) {
+            CHECK(n.modules[m].count ==
+                  static_cast<std::uint32_t>(expect[m]));
+            CHECK(n.modules[m].first + n.modules[m].count <=
+                  n.neuron_count);
+        }
+        // module ranges are contiguous and ordered
+        std::uint32_t acc = 0;
+        for (int m = 0; m < kBrainModuleCount; ++m) {
+            CHECK(n.modules[m].first == acc);
+            acc += n.modules[m].count;
+        }
+        CHECK(acc == n.neuron_count);
+        // CSR integrity: row_ptr monotonic, targets in range
+        CHECK(n.row_ptr[0] == 0 && n.row_ptr[n.neuron_count] == n.syn_count);
+        for (std::uint32_t u = 0; u < n.neuron_count; ++u)
+            CHECK(n.row_ptr[u] <= n.row_ptr[u + 1]);
+        for (const BrainSynapse& sy : n.syn)
+            CHECK(sy.target < n.neuron_count && sy.delay >= 1);
+        // multi-rate periods present (not all period-1)
+        bool saw_slow = false;
+        for (const BrainModuleState& ms : n.modules)
+            if (ms.period > 1) saw_slow = true;
+        CHECK(saw_slow);
+    }
+
+    // (2) connectome tracts produce real cross-module synapses ---------------
+    {
+        World w(402, "data");
+        if (!w.brains_) w.brains_ = std::make_shared<BrainStore>();
+        const EntityId id = mk_sapient(w, {50, 50});
+        BrainSlot& s = brain_slot(w, *w.brains_, id);
+        const BrainNet& n = s.net;
+        // for each tract, count synapses crossing src->dst ranges
+        int crossed = 0;
+        for (const BrainTract& tr : kBrainTracts) {
+            const BrainModuleState& src =
+                n.modules[tr.src], &dst = n.modules[tr.dst];
+            bool any = false;
+            for (std::uint32_t u = src.first;
+                 u < src.first + src.count && !any; ++u)
+                for (std::uint32_t k = n.row_ptr[u];
+                     k < n.row_ptr[u + 1]; ++k) {
+                    const std::uint32_t t = n.syn[k].target;
+                    if (t >= dst.first && t < dst.first + dst.count) {
+                        any = true; break;
+                    }
+                }
+            if (any) ++crossed;
+        }
+        CHECK(crossed >= 20);           // ~all 24 tracts materialize
+    }
+
+    // (3) brain_decide: valid choice, deterministic, masked verbs ------------
+    {
+        World a(403, "data"), b(403, "data");
+        a.brain_shadow = b.brain_shadow = true;
+        const EntityId sa = mk_sapient(a, {50, 50});
+        const EntityId sb = mk_sapient(b, {50, 50});
+        a.mind(sa); b.mind(sb);
+        const BrainChoice ca = brain_decide(a, sa);
+        const BrainChoice cb = brain_decide(b, sb);
+        CHECK(ca.valid && cb.valid);
+        CHECK(ca.verb == cb.verb);     // same seed+state -> same choice
+        CHECK(!ca.verb.empty());
+        // only innate verbs are legal for a mind with empty known_actions
+        CHECK(ca.verb == "move" || ca.verb == "rest");
+        CHECK(a.brains_->slots.count(sa) == 1);
+        CHECK(a.brains_->slots[sa].mac_pending > 0);
+        // second decide continues the same net (state evolved)
+        const BrainChoice ca2 = brain_decide(a, sa);
+        CHECK(ca2.valid);
+    }
+
+    // (4) genome inheritance: child genome valid + sanitized ---------------
+    {
+        World w(404, "data");
+        w.brain_shadow = true;
+        if (!w.brains_) w.brains_ = std::make_shared<BrainStore>();
+        const EntityId pa = mk_sapient(w, {40, 40});
+        const EntityId pb = mk_sapient(w, {60, 60});
+        w.mind(pa); w.mind(pb);
+        const BrainChoice _ = brain_decide(w, pa);   // ensure slots exist
+        (void)_;
+        brain_decide(w, pb);
+        const BrainGenome ga = brain_genome_of(w, *w.brains_, pa);
+        const BrainGenome gb = brain_genome_of(w, *w.brains_, pb);
+        CHECK(ga.valid && gb.valid);
+        CHECK(ga.slow.size() == kConnectomeBytes);
+        const BrainGenome child =
+            brain_child_genome(w, pa, pb, ga, gb);
+        CHECK(child.valid);
+        CHECK(child.slow.size() == kConnectomeBytes);
+        // sanitize guarantees domain legality even after crossover+mutation
+        const BrainNetParams cp = brainnet_params_of(child);
+        CHECK(cp.threshold >= 320 && cp.threshold <= 1280);
+        CHECK(cp.pops[0] <= 100);
+        CHECK(brain_genetic_distance(ga, gb) >= 0);
+    }
+
+    // (5) save v29 round-trip: connectome state survives bit-identical ------
+    {
+        World w(405, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        brain_decide(w, id);            // ticks the net -> dynamic state
+        brain_decide(w, id);
+        const std::uint64_t hb = brain_state_hash(*w.brains_);
+        const std::string path = "/tmp/simlab_v29_brain.bin";
+        const std::uint64_t h = w.state_hash();
+        CHECK(w.save(path));
+        World w2(405, "data");
+        CHECK(w2.load(path));
+        CHECK(w2.state_hash() == h);
+        CHECK(w2.brains_ &&
+              brain_state_hash(*w2.brains_) == hb);
+        // the re-derived connectome matches: same neuron/synapse counts
+        const BrainSlot& s1 = w.brains_->slots[id];
+        const BrainSlot& s2 = w2.brains_->slots[id];
+        CHECK(s1.net.neuron_count == s2.net.neuron_count);
+        CHECK(s1.net.syn_count == s2.net.syn_count);
+        CHECK(s1.net.st == s2.net.st);   // operator== on POD vector
+        std::filesystem::remove(path);
+    }
+}
+
+// ==================== CL-1 v29 Phase 3: sensory & motor =======================
+// Thalamic gating, perceptual uncertainty, cerebellar motor feedback.
+static void test_sensory_motor() {
+    // (1) thalamic attention gains: urgency/fear/arousal reshape routing ---
+    {
+        World w(501, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        (void)brain_decide(w, id);
+        BrainSlot& s = w.brains_->slots[id];
+        // baseline: gains clamped into [64,1024], unity-ish at rest
+        for (std::int16_t g : s.vital.attn_gain)
+            CHECK(g >= 64 && g <= 1024);
+        // starving agent: somatic (body monitoring) gain exceeds visual
+        tseti(*w.find(id), w, "hunger", 950);
+        (void)brain_decide(w, id);
+        CHECK(s.vital.drive_hunger >= 900);
+        CHECK(s.vital.attn_gain[kBGrpSomatic] >
+              s.vital.attn_gain[kBGrpVisual]);
+        // high panic: somatic threat monitoring dominates further
+        w.mind(id).neuro.panic = 800;
+        (void)brain_decide(w, id);
+        CHECK(s.vital.emo[kBEmoFear] >= 400);
+        CHECK(s.vital.attn_gain[kBGrpSomatic] >
+              s.vital.attn_gain[kBGrpSocial]);
+    }
+
+    // (2) perceptual uncertainty: low ACh -> noisy encoding, deterministic --
+    {
+        World a(502, "data"), b(502, "data");
+        a.brain_shadow = b.brain_shadow = true;
+        const EntityId sa = mk_sapient(a, {50, 50});
+        const EntityId sb = mk_sapient(b, {50, 50});
+        a.mind(sa); b.mind(sb);
+        (void)brain_decide(a, sa); (void)brain_decide(b, sb);
+        // force low acetylcholine on both -> noise path active
+        a.brains_->slots[sa].vital.mod[kBModAchi] = 100;
+        b.brains_->slots[sb].vital.mod[kBModAchi] = 100;
+        const BrainChoice ca = brain_decide(a, sa);
+        const BrainChoice cb = brain_decide(b, sb);
+        CHECK(ca.valid && cb.valid);
+        // identical seed+state -> identical noisy perception -> same choice
+        CHECK(ca.verb == cb.verb);
+        // and the noisy net state differs from a high-ACh twin
+        World c(502, "data");
+        c.brain_shadow = true;
+        const EntityId sc = mk_sapient(c, {50, 50});
+        c.mind(sc);
+        (void)brain_decide(c, sc);
+        c.brains_->slots[sc].vital.mod[kBModAchi] = 900;
+        brain_decide(c, sc);
+        bool diff = false;
+        const BrainNet& na = a.brains_->slots[sa].net;
+        const BrainNet& nc = c.brains_->slots[sc].net;
+        for (std::uint32_t i = 0; i < na.neuron_count; ++i)
+            if (na.st[i].membrane != nc.st[i].membrane) { diff = true; break; }
+        CHECK(diff);   // perceptual noise actually perturbs the network
+    }
+
+    // (3) cerebellar motor feedback: stalled move -> prediction error ------
+    {
+        World w(503, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        (void)brain_decide(w, id);          // creates brains_ + slot
+        BrainSlot& s = w.brains_->slots[id];
+        const BrainModuleState& cb =
+            s.net.modules[static_cast<int>(BrainModule::kCerebellum)];
+        auto cb_abs = [&]() {
+            std::int64_t d = 0;
+            for (std::uint32_t i = 0; i < cb.count; ++i)
+                d += std::abs(s.net.st[cb.first + i].membrane);
+            return d;
+        };
+        // pre a move action, then post a stalled (no displacement) outcome
+        brain_pre(w, id, mk_ctx(id, {}, "move", 0));
+        CausalEvent ev;
+        ev.id = 1; ev.action = "move"; ev.tick = w.clock_.tick();
+        const std::int64_t before = cb_abs();
+        brain_post(w, id, ev);
+        CHECK(cb_abs() != before);          // error current reached CB
+        CHECK(s.vital.wm_verb >= 0);        // working memory recorded action
+    }
+}
+
+// ==================== CL-1 v29 Phase 4+5: memory & emotion =====================
+// Neuromodulator dynamics, amygdala conditioning, homeostasis, consolidation.
+static void test_memory_emotion() {
+    // (1) neuromodulator dynamics: distinct rates, bounded 0..1000 ---------
+    {
+        World w(601, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        (void)brain_decide(w, id);
+        BrainSlot& s = w.brains_->slots[id];
+        for (std::int16_t m : s.vital.mod)
+            CHECK(m >= 0 && m <= 1000);
+        // rates differ: high surprise + panic — norepi (fast) jumps far
+        // more than cortisol (slow endocrine) over the same single update
+        w.mind(id).neuro.panic = 900;
+        s.vital.mod.fill(384);
+        s.vital.last_sigma = 900;      // phasic surprise feed
+        (void)brain_decide(w, id);
+        CHECK(s.vital.mod[kBModNorepi] - 384 >
+              (s.vital.mod[kBModCortisol] - 384) * 2);
+        CHECK(s.vital.mod[kBModNorepi] > 384);
+        CHECK(s.vital.mod[kBModCortisol] > 384);   // both rise, cortisol slower
+        w.mind(id).neuro.panic = 0;
+        // homeostatic drives mirror body truth
+        tseti(*w.find(id), w, "thirst", 800);
+        (void)brain_decide(w, id);
+        CHECK(s.vital.drive_thirst >= 700);
+        CHECK(s.vital.drive_stress >= 0 && s.vital.drive_stress <= 1000);
+    }
+
+    // (2) amygdala: aversive event -> context-keyed fear trace --------------
+    {
+        World w(602, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        (void)brain_decide(w, id);          // slot exists
+        BrainSlot& s = w.brains_->slots[id];
+        int fear_slot = -1;
+        brain_pre(w, id, mk_ctx(id, {}, "strike", 0));
+        CausalEvent ev;
+        ev.id = 7; ev.action = "strike"; ev.failed = true;
+        ev.tick = w.clock_.tick();
+        brain_post(w, id, ev);
+        for (int i = 0; i < 8; ++i)
+            if (s.vital.fears[i].ctx != 0) fear_slot = i;
+        CHECK(fear_slot >= 0);
+        CHECK(s.vital.fears[fear_slot].valence < 0);
+        CHECK(s.vital.fears[fear_slot].strength > 0);
+        // fear emotion now reads the trace on next decide
+        (void)brain_decide(w, id);
+        CHECK(s.vital.emo[kBEmoFear] > 0);
+        // context-dependent: teleport far away -> different bucket -> fear drops
+        const Vec2 np{w.find(id)->pos.x + 640, w.find(id)->pos.y + 640};
+        w.spatial.move(id, np);
+        w.find(id)->pos = np;
+        (void)brain_decide(w, id);
+        CHECK(s.vital.emo[kBEmoFear] <
+              s.vital.fears[fear_slot].strength);  // trace no longer matches
+    }
+
+    // (3) sleep consolidation: rehearsal strengthens, others decay -----------
+    {
+        World w(603, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        (void)brain_decide(w, id);          // creates brains_ + slot
+        BrainSlot& s = w.brains_->slots[id];
+        // seed replay: two strong (rehearsed), one weak (decays/prunes)
+        for (int i = 0; i < 3; ++i) {
+            Transition t{};
+            t.valid = true;
+            t.sigma = i == 2 ? 50 : (i == 0 ? 800 : 700);
+            t.charge = i == 2 ? 10 : (i == 0 ? 900 : 800);
+            t.event_id = 100 + i;
+            for (int j = 0; j < 96; ++j) t.wh[j] = static_cast<std::int8_t>(j % 7);
+            for (int j = 0; j < 64; ++j) t.w1h[j] = static_cast<std::int8_t>(j % 5);
+            for (int j = 0; j < kLabelChannels; ++j) t.y[j] = 10;
+            s.replay[i] = t;
+        }
+        s.replay_count = 3; s.replay_next = 3;
+        const std::uint16_t c0 = s.replay[0].charge;
+        const std::uint16_t c2 = s.replay[2].charge;
+        brain_pre(w, id, mk_ctx(id, {}, "rest", 0));
+        CausalEvent ev;
+        ev.id = 9; ev.action = "rest"; ev.tick = w.clock_.tick();
+        brain_post(w, id, ev);
+        // top entries rehearsed (+40); unrehearsed weak trace fades or prunes
+        CHECK(s.replay[0].charge == c0 + 40);
+        CHECK(s.replay[2].charge < c2 || !s.replay[2].valid);
+        CHECK(s.vital.sleep_pressure < 1000);
+    }
+
+    // (4) save v29 round-trip preserves vital + neural state ---------------
+    {
+        World w(604, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        (void)brain_decide(w, id);
+        brain_pre(w, id, mk_ctx(id, {}, "strike", 0));
+        CausalEvent ev;
+        ev.id = 3; ev.action = "strike"; ev.failed = true;
+        ev.tick = w.clock_.tick();
+        brain_post(w, id, ev);
+        const std::uint64_t hb = brain_state_hash(*w.brains_);
+        const std::string path = "/tmp/simlab_v29_vital.bin";
+        const std::uint64_t h = w.state_hash();
+        CHECK(w.save(path));
+        World w2(604, "data");
+        CHECK(w2.load(path));
+        CHECK(w2.state_hash() == h);
+        CHECK(w2.brains_ && brain_state_hash(*w2.brains_) == hb);
+        const BrainVital& v = w2.brains_->slots[id].vital;
+        CHECK(v.fears[0].ctx != 0 || std::any_of(
+            v.fears.begin(), v.fears.end(),
+            [](const BrainVital::FearTrace& f) { return f.ctx != 0; }));
+        std::filesystem::remove(path);
+    }
+}
+
+// ================= Phase 6-8: plasticity / cognition / language+social =========
+
+static void test_plasticity() {
+    // (1) integer STDP at net level: causal pairing potentiates, anti-causal
+    // depresses, dw stays bounded (spec §13.1)
+    {
+        std::array<std::uint16_t, kBrainModuleCount> pops{};
+        pops[static_cast<int>(BrainModule::kSensoryCortex)] = 4;
+        std::array<std::int16_t, kBrainTractCount> tg{};
+        BrainNet n;
+        n.init(7, 42, pops, 800, -200, 5, 2, 200, 120, tg,
+               6, 400, 400);
+        CHECK(n.neuron_count == 4 && n.syn_count > 0);
+        const BrainModuleState& sm =
+            n.modules[static_cast<int>(BrainModule::kSensoryCortex)];
+        CHECK(sm.count == 4 && sm.period == 1);
+        // pick synapse 0->target from neuron 0's row
+        const std::uint32_t k0 = n.row_ptr[0];
+        CHECK(k0 < n.syn_count);
+        const std::uint32_t tgt = n.syn[k0].target;
+        CHECK((n.syn[k0].flags & 1) != 0);   // SC local recurrence is plastic
+        const std::int32_t tgt_local =
+            static_cast<std::int32_t>(tgt - sm.first);
+        CHECK(tgt_local >= 0 && tgt_local < 4);
+
+        // --- causal LTP: pre fires, kick delivers, post fires within window --
+        n.inject(static_cast<std::uint8_t>(
+                     BrainModule::kSensoryCortex), 0, 3000);
+        n.step();                                   // u0 spikes
+        n.step();                                   // kick -> kick_hist
+        n.inject(static_cast<std::uint8_t>(
+                     BrainModule::kSensoryCortex), tgt_local, 3000);
+        n.step();                                   // post spikes -> LTP
+        CHECK(n.dw[k0] > 0);
+
+        // --- anti-causal LTD on a fresh net: post fires first ---------------
+        BrainNet m;
+        m.init(7, 42, pops, 800, -200, 5, 2, 200, 120, tg,
+               6, 400, 400);
+        const std::uint32_t mk0 = m.row_ptr[0];
+        const std::uint32_t mtgt = m.syn[mk0].target;
+        const std::int32_t mtgt_local =
+            static_cast<std::int32_t>(mtgt - sm.first);
+        m.inject(static_cast<std::uint8_t>(
+                     BrainModule::kSensoryCortex), mtgt_local, 3000);
+        m.step();                                   // post spikes first
+        m.step();
+        m.inject(static_cast<std::uint8_t>(
+                     BrainModule::kSensoryCortex), 0, 3000);
+        m.step();                                   // pre spikes -> LTD
+        CHECK(m.dw[mk0] < 0);
+
+        // --- bounds: hammer LTP, dw clamps at kDwMax -------------------------
+        for (int i = 0; i < 40; ++i) {
+            n.dw[k0] = BrainNet::kDwMax;            // preset ceiling
+            n.inject(static_cast<std::uint8_t>(
+                         BrainModule::kSensoryCortex), tgt_local, 3000);
+            n.step(); n.step();
+        }
+        CHECK(n.dw[k0] <= BrainNet::kDwMax);
+        CHECK(n.dw[k0] >= -BrainNet::kDwMax);
+    }
+
+    // (2) heritable plasticity params decode from genome slow[42..44] -------
+    // NOTE: slow[] lanes are int8 -> encoded rates cap at 127*4=508 permille.
+    {
+        BrainGenome g = brain_default_genome();
+        g.slow[42] = 10; g.slow[43] = 50; g.slow[44] = 100;
+        const BrainNetParams p = brainnet_params_of(g);
+        CHECK(p.stdp_window == 10);
+        CHECK(p.plastic_rate == 200);
+        CHECK(p.reward_rate == 400);
+        g.slow[42] = 99; g.slow[43] = -5; g.slow[44] = 127;
+        brainnet_sanitize(g.slow);
+        const BrainNetParams p2 = brainnet_params_of(g);
+        CHECK(p2.stdp_window <= 16);
+        CHECK(p2.plastic_rate >= 0 && p2.plastic_rate <= 508);
+        CHECK(p2.reward_rate == 508);
+    }
+
+    // (3) reward-modulated plasticity + RPE via brain_post -------------------
+    {
+        World w(777, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        (void)brain_decide(w, id);          // creates slot + neural activity
+        BrainSlot& s = w.brains_->slots[id];
+        // positive homeostatic reward FIRST: hunger 800->0 -> y[24] > 0,
+        // RPE potentiates eligible synapses before any aversive event.
+        tseti(*w.find(id), w, "hunger", 800);
+        brain_pre(w, id, mk_ctx(id, {}, "consume", 0));
+        CausalEvent ev2;
+        ev2.id = 2; ev2.action = "consume"; ev2.tick = w.clock_.tick();
+        StateChange ch;
+        ch.entity = id; ch.prop = tpid(w, "hunger");
+        ch.had_before = true;
+        ch.before = Value::integer(800); ch.after = Value::integer(0);
+        ev2.changes.push_back(ch);
+        brain_post(w, id, ev2);
+        int verb_consume = -1;
+        for (int i = 0; i < kActionVerbs; ++i)
+            if (std::strcmp(sensor_verb_table()[i], "consume") == 0)
+                { verb_consume = i; break; }
+        CHECK(verb_consume >= 0);
+        CHECK(s.vital.exp_rew[verb_consume] != 0);
+        CHECK(s.vital.last_rpe > 0);
+        int nz_dw = 0; std::int64_t dw_sum = 0;
+        for (std::int8_t d : s.net.dw) { if (d) ++nz_dw; dw_sum += d; }
+        CHECK(nz_dw > 0);
+        CHECK(dw_sum > 0);
+        // repeated identical outcome -> RPE shrinks (learning converges)
+        const std::int16_t rpe1 = s.vital.last_rpe;
+        brain_pre(w, id, mk_ctx(id, {}, "consume", 0));
+        CausalEvent ev3 = ev2; ev3.id = 3;
+        brain_post(w, id, ev3);
+        CHECK(std::abs(s.vital.last_rpe) <= std::abs(rpe1) + 1);
+        // aversive failure now DEpresses the same eligibility trace
+        dw_sum = 0;
+        for (std::int8_t d : s.net.dw) dw_sum += d;
+        brain_pre(w, id, mk_ctx(id, {}, "strike", 0));
+        CausalEvent ev;
+        ev.id = 1; ev.action = "strike"; ev.failed = true;
+        ev.tick = w.clock_.tick();
+        brain_post(w, id, ev);
+        CHECK(s.cog.plan_trigger == 1);      // failure -> planning armed
+        std::int64_t dw_sum2 = 0;
+        for (std::int8_t d : s.net.dw) dw_sum2 += d;
+        CHECK(dw_sum2 < dw_sum);             // negative RPE floor taught
+    }
+
+    // (4) dw survives save v29 round-trip ------------------------------------
+    {
+        World w(778, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        (void)brain_decide(w, id);
+        BrainSlot& s = w.brains_->slots[id];
+        // force a learned delta directly (deterministic state)
+        for (std::size_t k = 0; k < s.net.dw.size(); k += 97)
+            s.net.dw[k] = static_cast<std::int8_t>(k % 5 - 2);
+        const std::string path = "/tmp/simlab_v29_dw.bin";
+        CHECK(w.save(path));
+        World w2(778, "data");
+        CHECK(w2.load(path));
+        const BrainSlot& s2 = w2.brains_->slots[id];
+        CHECK(s2.net.dw == s.net.dw);
+        std::filesystem::remove(path);
+    }
+}
+
+static void test_cognition_planning() {
+    // (1) homeostatic goals emerge from drives; goals bias but never act ----
+    {
+        World w(888, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        tseti(*w.find(id), w, "hunger", 900);
+        tseti(*w.find(id), w, "thirst", 850);
+        tseti(*w.find(id), w, "fatigue", 800);
+        BrainChoice ch = brain_decide(w, id);
+        CHECK(ch.valid);
+        const BrainSlot& s = w.brains_->slots[id];
+        int active_goals = 0;
+        for (const BrainGoal& g : s.cog.goals) if (g.active) ++active_goals;
+        CHECK(active_goals >= 2);              // hunger+thirst(+fatigue)
+        // conflict: close priorities -> PFC arbitration flag or planning ran
+        CHECK(s.cog.conflict > 0 || s.cog.plan_ops > 0 ||
+              ch.verb == "consume" || ch.verb == "rest");
+    }
+
+    // (2) bounded rollout triggers on failure, bypassed by reflex -----------
+    {
+        World w(889, "data");
+        w.brain_shadow = true;
+        const EntityId id = mk_sapient(w, {50, 50});
+        w.mind(id);
+        (void)brain_decide(w, id);
+        BrainSlot& s = w.brains_->slots[id];
+        // simulate a failed action -> plan_trigger set by brain_post
+        s.cog.plan_trigger = 1;
+        const std::uint64_t ops0 = s.cog.plan_ops;
+        // calm mind -> planning allowed
+        w.mind(id).neuro.panic = 0; w.mind(id).neuro.rage = 0;
+        (void)brain_decide(w, id);
+        CHECK(s.cog.plan_ops > ops0);          // rollout ops were spent
+        CHECK(s.cog.plan_trigger == 0);        // trigger consumed
+        // reflex override: extreme panic bypasses planning entirely
+        w.mind(id).neuro.panic = 950;
+        s.cog.plan_trigger = 1;
+        const std::uint64_t ops1 = s.cog.plan_ops;
+        (void)brain_decide(w, id);
+        CHECK(s.cog.plan_ops == ops1);         // no rollout under panic
+        CHECK(s.cog.plan_trigger == 1);        // trigger preserved
+        w.mind(id).neuro.panic = 0;
+    }
+
+    // (3) rollout is bounded + deterministic ---------------------------------
+    {
+        auto run = [](std::uint64_t seed) {
+            World w(seed, "data");
+            w.brain_shadow = true;
+            const EntityId id = mk_sapient(w, {50, 50});
+            w.mind(id);
+            tseti(*w.find(id), w, "hunger", 700);
+            tseti(*w.find(id), w, "thirst", 690);
+            (void)brain_decide(w, id);      // creates brains_ + slot
+            BrainSlot& s = w.brains_->slots[id];
+            s.cog.plan_trigger = 1;
+            BrainChoice a = brain_decide(w, id);
+            return std::pair{a.verb, s.cog.plan_ops};
+        };
+        auto r1 = run(890), r2 = run(890), r3 = run(891);
+        CHECK(r1.first == r2.first);           // deterministic
+        CHECK(r1.second == r2.second);
+        CHECK(r1.second > 0);                  // planning actually ran
+        CHECK(r1.first != "");                 // produced an action
+    }
+}
+
+static void test_language_social() {
+    // (1) observational learning + familiarity/trust via brain_observe ------
+    {
+        World w(999, "data");
+        w.brain_shadow = true;
+        const EntityId obs = mk_sapient(w, {50, 50});
+        const EntityId act = mk_sapient(w, {60, 50});
+        w.mind(obs); w.mind(act);
+        (void)brain_decide(w, obs);            // observer gets a slot
+        BrainSlot& s = w.brains_->slots[obs];
+        // no slot for actor -> observe still works (observer-side only)
+        brain_observe(w, obs, act, 5, 400, false);   // direct, positive
+        int fam = 0; std::int64_t trust = 0;
+        for (const BrainSocial& so : s.cog.social)
+            if (so.key != 0) { fam = so.familiarity; trust = so.trust; }
+        CHECK(fam > 0);
+        CHECK(trust > 0);
+        // hearsay discount: communicated claim moves trust less
+        const std::int64_t t1 = trust;
+        brain_observe(w, obs, act, 5, 400, true);    // via_comm
+        std::int64_t t2 = 0;
+        for (const BrainSocial& so : s.cog.social)
+            if (so.key != 0) t2 = so.trust;
+        CHECK(t2 - t1 < 10);                   // half-rate move
+        CHECK(s.cog.comm_rel > 0);              // reliability ledger up
+        // negative observation -> trust falls, familiarity still grows
+        brain_observe(w, obs, act, 2, -400, false);
+        std::int64_t t3 = 0; int f3 = 0;
+        for (const BrainSocial& so : s.cog.social)
+            if (so.key != 0) { t3 = so.trust; f3 = so.familiarity; }
+        CHECK(t3 < t2);
+        CHECK(f3 >= fam);
+    }
+
+    // (2) own conspecific interaction updates trust + comm reliability -----
+    {
+        World w(1000, "data");
+        w.brain_shadow = true;
+        const EntityId a = mk_sapient(w, {50, 50});
+        const EntityId b = mk_sapient(w, {55, 50});
+        w.mind(a); w.mind(b);
+        (void)brain_decide(w, a);
+        BrainSlot& s = w.brains_->slots[a];
+        // share with conspecific, mildly positive outcome
+        brain_pre(w, a, mk_ctx(a, {b}, "share", 0));
+        CausalEvent ev;
+        ev.id = 5; ev.action = "share"; ev.tick = w.clock_.tick();
+        StateChange ch;
+        ch.entity = a; ch.prop = tpid(w, "energy");
+        ch.had_before = true;
+        ch.before = Value::integer(100000); ch.after = Value::integer(99000);
+        ev.changes.push_back(ch);
+        brain_post(w, a, ev);
+        int fam = 0; std::int64_t trust = 0;
+        for (const BrainSocial& so : s.cog.social)
+            if (so.key != 0) { fam = so.familiarity; trust = so.trust; }
+        CHECK(fam > 0);                          // recognized the agent
+        // communicate success -> comm_rel rises, trust at half rate
+        brain_pre(w, a, mk_ctx(a, {b}, "communicate", 0));
+        CausalEvent ev2;
+        ev2.id = 6; ev2.action = "communicate"; ev2.tick = w.clock_.tick();
+        brain_post(w, a, ev2);
+        CHECK(s.cog.comm_rel > 0);
+        // language tracts strengthened: some dw on Language-target synapses
+        int lang_dw = 0;
+        for (std::uint32_t k = 0; k < s.net.syn_count; ++k) {
+            if (!(s.net.syn[k].flags & 1)) continue;
+            if (s.net.module_of[s.net.syn[k].target] ==
+                static_cast<std::uint8_t>(BrainModule::kLanguage) &&
+                s.net.dw[k] > 0) ++lang_dw;
+        }
+        CHECK(lang_dw > 0);
+    }
+
+    // (3) source-tagged distinction: direct > hearsay for same valence -----
+    {
+        auto obs_trust = [](bool via_comm) -> std::int64_t {
+            World w(1001, "data");
+            w.brain_shadow = true;
+            const EntityId obs = mk_sapient(w, {50, 50});
+            const EntityId act = mk_sapient(w, {60, 50});
+            w.mind(obs); w.mind(act);
+            (void)brain_decide(w, obs);
+            brain_observe(w, obs, act, 5, 500, via_comm);
+            for (const BrainSocial& so : w.brains_->slots[obs].cog.social)
+                if (so.key != 0) return so.trust;
+            return std::int64_t{0};
+        };
+        CHECK(obs_trust(false) > obs_trust(true));
+    }
+}
+
+static void test_amphibian_evolution() {
+    World w(23, "data");
+    WorldGenParams gp; gp.seed = 23; gp.grid_w = 64; gp.grid_h = 64;
+    gp.sea_level = 300;
+    WorldGenerator gen;
+    if (!gen.generate(w, gp)) { std::printf("  amphibian: worldgen failed\n"); return; }
+    // locate a deep-water cell and a dry cell (iterate local cells)
+    Vec2 deep{}, dry{};
+    bool have_deep = false, have_dry = false;
+    for (int ly = 0; ly < w.terrain.h && !(have_deep && have_dry); ++ly)
+        for (int lx = 0; lx < w.terrain.w; ++lx) {
+            const std::size_t i = static_cast<std::size_t>(ly) * w.terrain.w + lx;
+            const Vec2 p = w.terrain.cell_center(lx + w.terrain.ox,
+                                                ly + w.terrain.oy);
+            if (w.terrain.water[i] == 1 && !have_deep) {
+                const std::int64_t below =
+                    static_cast<std::int64_t>(w.gen_sea_level) - w.terrain.elevation[i];
+                if (below <= 0 || below > lawutil::kWadeDepth) { deep = p; have_deep = true; }
+            }
+            if (w.terrain.water[i] == 0 && !have_dry) { dry = p; have_dry = true; }
+        }
+    if (!have_deep || !have_dry) { std::printf("  amphibian: no water/land pair, skip\n"); return; }
+
+    auto mk_diver = [&](Vec2 pos, std::int64_t lung, std::int64_t gill) {
+        const EntityId id = mk_body(w, pos);
+        Entity* e = w.find(id);
+        tseti(*e, w, "oxygen", 500);
+        tseti(*e, w, "organ_lung_gain", lung);
+        tseti(*e, w, "organ_gill_gain", gill);
+        tseti(*e, w, "resp_accum", 0);
+        tseti(*e, w, "consciousness", 1000);
+        tseti(*e, w, "blood_volume", 1000);
+        tseti(*e, w, "pain_level", 0);
+        tseti(*e, w, "energy", 60000);
+        return id;
+    };
+    const EntityId lungfish = mk_diver(dry, 800, 0);    // land breather
+    const EntityId gillfish = mk_diver(deep, 0, 800);   // water breather
+    const EntityId bare     = mk_diver(deep, 0, 0);     // no organs
+
+    w.advance_ticks_for_test(20);
+    auto ox = [&](EntityId id) {
+        Entity* e = w.find(id);
+        return tint(*e, w, "oxygen", -1);
+    };
+    // lung on land: exch = 800*50/1000 - 4 = +36/tick -> O2 rises (capped 1000)
+    CHECK(ox(lungfish) > 500);
+    // gill submerged: +36/tick -> rises; bare diver: -4/tick -> falls
+    CHECK(ox(gillfish) > 500);
+    CHECK(ox(bare) < 500);
+    // land-dwelling gill-only fish suffocates slowly on land
+    const EntityId stranded = mk_diver(dry, 0, 800);
+    w.advance_ticks_for_test(140);   // -4/tick * 140 = -560 -> clamps at 0 path
+    CHECK(ox(stranded) < 400);
+
+    // hypoxia: O2 < 350 -> consciousness decay + pain + blood loss
+    {
+        EntityId h = mk_diver(dry, 0, 0);
+        Entity* e = w.find(h);
+        tseti(*e, w, "oxygen", 300);
+        tseti(*e, w, "consciousness", 1000);
+        tseti(*e, w, "blood_volume", 1000);
+        tseti(*e, w, "pain_level", 0);
+        w.advance_ticks_for_test(60);
+        CHECK(tint(*e, w, "consciousness", 1000) < 1000);
+        CHECK(tint(*e, w, "pain_level", 0) > 0);
+    }
+    // upkeep: organ bearer pays (lung+gill)/50 energy/tick extra — the
+    // resp_accum remainder itself returns to 0 each batch, so assert on the
+    // energy delta between a matched organ-bearing and organ-free pair.
+    {
+        const EntityId costly = mk_diver(dry, 500, 500);
+        const EntityId cheap  = mk_diver(dry, 0, 0);
+        w.advance_ticks_for_test(10);
+        Entity* ec = w.find(costly); Entity* eh = w.find(cheap);
+        CHECK(tint(*ec, w, "energy", 0) < tint(*eh, w, "energy", 0));
+    }
+}
+
+static void test_narrative_host() {
+    NarrativeHost h;
+    NarrativeHost::Config bad;
+    bad.model_path = "/nonexistent/model.gguf";
+    bad.lib_dir = "/nonexistent";
+    CHECK(!h.start(bad));
+    CHECK(!h.active());
+    h.submit(1, "test");
+    std::string s;
+    CHECK(!h.poll(1, s));
+
+    NarrativeHost::Config cfg;
+    cfg.max_new_tokens = 16;
+    if (!std::filesystem::exists(cfg.model_path)) {
+        std::printf("  narrative_host: model absent, generation skipped\n");
+        return;
+    }
+    CHECK(h.start(cfg));
+    CHECK(h.active());
+    h.submit(42, "A sapient named Ash forged a bronze axe beside the river.");
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(180);
+    while (std::chrono::steady_clock::now() < deadline && !h.poll(42, s))
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(!s.empty());
+    std::printf("  narrative_host: \"%s\"\n", s.c_str());
+    // queue bound respected: flood submits must not grow unboundedly
+    for (int i = 0; i < 200; ++i) h.submit(1000 + i, "event");
+    h.stop();
+    CHECK(!h.active());
+}
+
+// CL-1 Phase 4 — persistent gene pool: hall-of-fame persistence, 70/30
+// deterministic derive, byte-exact spawn install, cross-run inheritance.
+static void test_gene_pool_evolution() {
+    World rw(3, "data");   // registry source for save/load prop names
+    auto mk_entry = [&](std::int64_t fit, std::uint64_t salt) {
+        GenePoolEntry e;
+        e.kind = "sapient"; e.fitness = fit; e.seen_tick = 1;
+        e.brain.valid = true; e.brain.hidden = 64;
+        e.brain.lr_permille = 400; e.brain.trace_decay = 900;
+        e.brain.mut_scale = 10;
+        e.brain.slow.assign(kConnectomeBytes, 0);
+        for (std::size_t i = 0; i < e.brain.slow.size(); ++i)
+            e.brain.slow[i] = brain_rand_weight(7, salt, i, 24);
+        brainnet_sanitize(e.brain.slow);
+        return e;
+    };
+
+    // ---- unit: ordering, bless priority, cap --------------------------------
+    GenePool pool;
+    CHECK(pool.empty());
+    pool.consider(mk_entry(100, 1));
+    pool.consider(mk_entry(50, 2));
+    pool.bless(mk_entry(10, 3));              // forced to top regardless
+    CHECK(pool.size() == 3);
+    CHECK(pool.entries().front().fitness == 101);   // bless = best + 1
+    CHECK(pool.entries().back().fitness == 50);
+    GenePoolEntry bad;                        // invalid brains rejected
+    pool.consider(bad);
+    CHECK(pool.size() == 3);
+    for (int i = 0; i < 40; ++i) pool.consider(mk_entry(i, 100 + i));
+    CHECK(pool.size() <= GenePool::kMaxEntries);
+    CHECK(pool.entries().front().fitness >= pool.entries().back().fitness);
+
+    // ---- derive: determinism + ~70% draw rate --------------------------------
+    EntityId did = kNoEntity;
+    for (EntityId id = 1; id < 2000; ++id) {
+        BrainGenome t;
+        if (pool.derive(424242, id, t)) { did = id; break; }
+    }
+    CHECK(did != kNoEntity);
+    BrainGenome dg1, dg2;
+    CHECK(pool.derive(424242, did, dg1));
+    CHECK(pool.derive(424242, did, dg2));
+    CHECK(dg1.valid && dg1.slow == dg2.slow);
+    CHECK(dg1.slow.size() == kConnectomeBytes);
+    int yes = 0;
+    for (EntityId id = 1; id <= 400; ++id) {
+        BrainGenome t;
+        if (pool.derive(999, id, t)) ++yes;
+    }
+    CHECK(yes > 200 && yes < 360);             // ~70% of 400
+    BrainGenome dg3;
+    CHECK(!pool.derive(424242, did, dg3) || dg3.slow == dg1.slow);  // same seed same out
+
+    // ---- save/load round-trip -------------------------------------------------
+    std::filesystem::create_directories("saves");
+    const std::string pfile = "saves/test_gene_pool_tmp.bin";
+    CHECK(pool.save(pfile, rw.props));
+    GenePool loaded;
+    CHECK(loaded.load(pfile, rw.props));
+    CHECK(loaded.size() == pool.size());
+    CHECK(loaded.size() > 0 &&
+          loaded.entries()[0].fitness == pool.entries()[0].fitness);
+    BrainGenome gl;
+    CHECK(loaded.derive(424242, did, gl));
+    CHECK(gl.slow == dg1.slow);               // identical pool -> identical derive
+    std::filesystem::remove(pfile);
+
+    // ---- end-to-end: game1 harvest -> game2 inherits ---------------------------
+    auto build = [](std::uint64_t seed) {
+        World w(seed, "data");
+        PrimordialParams pp; pp.seed = static_cast<int>(seed); pp.grid = 48;
+        pp.tribes = 1; pp.per_tribe = 3;
+        build_primordial(w, pp);
+        return w;
+    };
+    auto score_world = [&](World& w) {
+        GenePool hall;
+        if (!w.brains_) return hall;
+        const PropId age_p = SIMLAB_PID(w.props, "age");
+        for (const auto& [mid, mind] : w.minds_) {
+            const Entity* e = w.find(mid);
+            if (!e || !e->alive || e->kind_name != SIMLAB_KIND("sapient"))
+                continue;
+            if (!w.brains_->slots.count(mid)) continue;
+            GenePoolEntry en;
+            en.brain = brain_genome_of(w, *w.brains_, mid);
+            en.body = e->genome;
+            en.kind = "sapient";
+            en.seen_tick = w.clock_.tick();
+            // spec 2.3 pure natural selection: offspring alive past
+            // adult_age, tie-broken by scarcity_survived milli-ticks —
+            // mirrors viewer_main's harvest_gene_pool.
+            const PropId adult_p = SIMLAB_PID(w.props, "adult_age");
+            const PropId scarc_p = SIMLAB_PID(w.props, "scarcity_survived");
+            std::int64_t offspring = 0;
+            for (const Relation& rel : w.relations_of(mid, "parent_of")) {
+                if (rel.a != mid) continue;
+                const Entity* ch = w.find(rel.b);
+                if (!ch || !ch->alive) continue;
+                const std::int64_t mat = adult_p != kNoProp
+                    ? w.prop_int(*ch, adult_p, 200) : 200;
+                if (w.prop_int(*ch, age_p, 0) >= mat) ++offspring;
+            }
+            const std::int64_t scarcity =
+                scarc_p != kNoProp ? w.prop_int(*e, scarc_p, 0) : 0;
+            en.fitness = offspring * 1000000 +
+                std::min<std::int64_t>(999999, scarcity);
+            hall.consider(en);
+        }
+        return hall;
+    };
+    auto alive_sapients = [](const World& w) {
+        std::size_t n = 0;
+        for (const auto& ep : w.entities)
+            if (ep->alive && ep->kind_name == SIMLAB_KIND("sapient")) ++n;
+        return n;
+    };
+
+    World g1 = build(21);
+    DriverState st; st.curiosity = true; st.concurrent = true;
+    st.brain_control = true; st.legacy_planner_compat = true;
+    for (int i = 0; i < 300; ++i) autonomous_cycle(g1, &st);
+    GenePool hall = score_world(g1);
+    CHECK(!hall.empty());
+    CHECK(hall.save(pfile, g1.props));
+    GenePool hall2;
+    CHECK(hall2.load(pfile, g1.props));
+    CHECK(hall2.size() == hall.size());
+    const std::size_t alive1 = alive_sapients(g1);
+
+    World g2 = build(21);              // same seed -> same founders
+    g2.gene_pool = &hall2;             // ván 2 inherits the hall of fame
+    DriverState st2 = st;
+    // byte-exact install check BEFORE the run: a founder whose id derives
+    // from the pool must get the derived slow block verbatim.
+    EntityId founder = kNoEntity;
+    for (const auto& ep : g2.entities)
+        if (ep->alive && ep->kind_name == SIMLAB_KIND("sapient")) {
+            founder = ep->id; break;
+        }
+    CHECK(founder != kNoEntity);
+    BrainGenome expect;
+    if (hall2.derive(g2.world_seed, founder, expect)) {
+        brain_decide(g2, founder);    // forces slot alloc -> pool install
+        CHECK(g2.brains_ && g2.brains_->slots.count(founder));
+        BrainGenome got = brain_genome_of(g2, *g2.brains_, founder);
+        CHECK(got.valid && got.slow == expect.slow &&
+              got.hidden == expect.hidden);
+    }
+    for (int i = 0; i < 300; ++i) autonomous_cycle(g2, &st2);
+    const std::size_t alive2 = alive_sapients(g2);
+    std::printf("  gene_pool: hall=%zu alive g1=%zu g2=%zu\n",
+                hall2.size(), alive1, alive2);
+    CHECK(alive2 >= alive1);           // inherited brains never do worse
+    std::filesystem::remove(pfile);
+}
+
+// CL-1 Phase 4b — parallel think: identical state_hash for any thread
+// count (each decide is a pure function of frozen round-start world +
+// own slot). Sequential mode stays the legacy baseline.
+// ---------- CL-1 Phase 4c: 100% neural free will -----------------------------
+static void test_open_ended_invention() {
+    // (1) sensor material-attribute focus channels ---------------------------
+    {
+        World w(201, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        const MaterialId ore = w.materials.id_of("copper_ore");
+        CHECK(ore != kNoMaterial);
+        PropertyBag pb;
+        pb.set(pid(w, "quantity"), Value::integer(10));
+        const EntityId o = w.create_entity("ore_chunk", ore, {52, 50}, pb);
+        CHECK(o != kNoEntity);
+        // remember the ore so focus-B picks it up
+        AgentMind& m = w.mind(a);
+        AgentMind::MemorySnapshot snap;
+        snap.tick = w.clock_.tick(); snap.pos = {52, 50};
+        snap.material = ore; snap.kind_name = "ore_chunk";
+        const Entity* oe = w.find(o);
+        for (PropId op : w.observable_props())
+            if (const Value* v = w.prop_of(*oe, op)) snap.props[op] = *v;
+        upsert_memory(m, o, snap, 0, mind_params(w, *w.find(a)));
+        const SensorVec s = sensor_encode(w, a);
+        // copper_ore: hardness 600->76, density 4e6->127, conductivity 60->3
+        CHECK(s[kMatFocusB + 0] == 76);
+        CHECK(s[kMatFocusB + 4] == 3);
+        CHECK(s[kMatFocusB + 5] == 127);
+        // untouched channels stay zero (no held item, cool ore)
+        CHECK(s[kMatFocusA] == 0);
+        CHECK(s[kMatFocusB + 6] == 0);
+    }
+
+    // (2) combine -> synthesized material; idempotent re-discovery ----------
+    {
+        World w(202, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        const MaterialId berry = w.materials.id_of("wild_berries");
+        const MaterialId night = w.materials.id_of("nightshade");
+        CHECK(berry != kNoMaterial && night != kNoMaterial);
+        PropertyBag q;
+        q.set(pid(w, "quantity"), Value::integer(10));
+        const EntityId i1 = w.create_entity("item", berry, {51, 50}, q);
+        const EntityId i2 = w.create_entity("item", night, {51, 51}, q);
+        CHECK(i1 != kNoEntity && i2 != kNoEntity);
+        InteractionResult r = w.interact(mk_ctx(a, {i1, i2}, "combine", 0));
+        CHECK(r.completed);
+        CHECK(w.synthesized_.size() == 1);
+        const MaterialId syn = w.synthesized_[0].material;
+        CHECK(syn != kNoMaterial);
+        CHECK(w.materials.find(syn)->name.rfind("syn_", 0) == 0);
+        CHECK(w.synthesized_[0].verb == "combine");
+        bool found = false;
+        for (EntityId sid : r.spawned) {
+            const Entity* s = w.find(sid);
+            if (s && s->material == syn) found = true;
+        }
+        CHECK(found);                                   // product exists
+        // fresh pair of the same materials -> same recipe, same material
+        const EntityId j1 = w.create_entity("item", berry, {52, 50}, q);
+        const EntityId j2 = w.create_entity("item", night, {52, 51}, q);
+        InteractionResult r2 = w.interact(mk_ctx(a, {j1, j2}, "combine", 0));
+        CHECK(r2.completed);
+        CHECK(w.synthesized_.size() == 1);             // no duplicate recipe
+        bool found2 = false;
+        for (EntityId sid : r2.spawned) {
+            const Entity* s = w.find(sid);
+            if (s && s->material == syn) found2 = true;
+        }
+        CHECK(found2);                                  // reused material id
+    }
+
+    // (3) process refine + smelt-hot-ore paths --------------------------------
+    {
+        World w(203, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        const MaterialId berry = w.materials.id_of("wild_berries");
+        const MaterialId ore = w.materials.id_of("copper_ore");
+        CHECK(berry != kNoMaterial && ore != kNoMaterial);
+        // bare "process" (no authored recipe) refines a single input
+        PropertyBag q;
+        q.set(pid(w, "quantity"), Value::integer(10));
+        const EntityId i1 = w.create_entity("item", berry, {51, 50}, q);
+        InteractionResult rp = w.interact(mk_ctx(a, {i1}, "process", 0));
+        CHECK(rp.completed);
+        CHECK(w.synthesized_.size() == 1);
+        CHECK(w.synthesized_[0].verb == "process");
+        CHECK(w.synthesized_[0].parent_b == kNoMaterial);
+        // heat on ore already at smelt_temp -> SmeltModel (before Thermal)
+        PropertyBag po;
+        po.set(pid(w, "quantity"), Value::integer(10));
+        po.set(pid(w, "temperature"), Value::integer(12000));
+        const EntityId o = w.create_entity("ore", ore, {52, 50}, po);
+        InteractionResult rh = w.interact(mk_ctx(a, {o}, "heat", 0));
+        CHECK(rh.completed);
+        CHECK(w.synthesized_.size() == 2);
+        CHECK(w.synthesized_[1].verb == "heat");
+        CHECK(w.synthesized_[1].temp_band == 6);       // 12000/2000
+        CHECK(w.synthesized_[1].parent_a == ore);
+        // ordinary cool heat still falls through to ThermalModel (no synth)
+        const std::size_t nsyn = w.synthesized_.size();
+        PropertyBag pc;
+        pc.set(pid(w, "quantity"), Value::integer(10));
+        pc.set(pid(w, "temperature"), Value::integer(200));
+        const EntityId cool = w.create_entity("ore", ore, {53, 50}, pc);
+        InteractionResult rc = w.interact(mk_ctx(a, {cool}, "heat", 0));
+        CHECK(rc.completed);
+        CHECK(w.synthesized_.size() == nsyn);          // plain heating
+
+        // (4) save/load: synth recipes survive the roundtrip ---------------
+        const std::string path = "/tmp/simlab_invent_save.bin";
+        const std::uint64_t h = w.state_hash();
+        CHECK(w.save(path));
+        World w2(203, "data");
+        CHECK(w2.load(path));
+        CHECK(w2.state_hash() == h);
+        CHECK(w2.synthesized_.size() == w.synthesized_.size());
+        for (std::size_t i = 0; i < w.synthesized_.size(); ++i) {
+            CHECK(w2.synthesized_[i].synth_id == w.synthesized_[i].synth_id);
+            CHECK(w2.synthesized_[i].verb == w.synthesized_[i].verb);
+            CHECK(w2.materials.find(w2.synthesized_[i].material)->name ==
+                  w.materials.find(w.synthesized_[i].material)->name);
+        }
+    }
+
+    // (5) brain tried-combo set: process marks (verb, material) once --------
+    {
+        World w(204, "data");
+        w.brain_shadow = true;
+        const EntityId a = mk_sapient(w, {50, 50});
+        const MaterialId berry = w.materials.id_of("wild_berries");
+        CHECK(berry != kNoMaterial);
+        PropertyBag pb;
+        pb.set(pid(w, "quantity"), Value::integer(10));
+        const EntityId i1 = w.create_entity("item", berry, {51, 50}, pb);
+        const EntityId i2 = w.create_entity("item", berry, {51, 51}, pb);
+        w.interact(mk_ctx(a, {}, "rest", 0));          // prime brain slot
+        w.interact(mk_ctx(a, {i1}, "process", 0));
+        const BrainSlot& s1 = w.brains_->slots.at(a);
+        int n1 = 0;
+        for (std::uint64_t k : s1.tried) if (k) ++n1;
+        CHECK(n1 == 1);                                 // combo marked tried
+        w.interact(mk_ctx(a, {i2}, "process", 0));     // same material again
+        const BrainSlot& s2 = w.brains_->slots.at(a);
+        int n2 = 0;
+        for (std::uint64_t k : s2.tried) if (k) ++n2;
+        CHECK(n2 == 1);                                 // no duplicate entry
+    }
+}
+
+// ---------- Emergent Material Physics & Co-Evolutionary Pressure -----------
+// spec pillars: detonation (1.1), coating/antidote (1.2), emergent armor
+// (1.3), pollution ecology (2.1), metabolic brain cost + hidden mutation
+// (2.2), lineage fitness evidence (2.3).
+static void test_emergent_coevolution() {
+
+    // (1) detonation: volatile charge primed by heat -> AOE + chain --------
+    {
+        World w(301, "data");
+        const MaterialId em = w.materials.id_of("energetic_mix");
+        CHECK(em != kNoMaterial);
+        PropertyBag pc;
+        pc.set(pid(w, "integrity"), Value::integer(500));
+        pc.set(pid(w, "temperature"), Value::integer(800));   // >700 deciC
+        const EntityId c1 = w.create_entity("charge", em, {50, 50}, pc);
+        // chain charge: warm but under the primer — c1's blast pushes it
+        // over 700 deciC and it must go up in the same drift window.
+        PropertyBag pc2;
+        pc2.set(pid(w, "integrity"), Value::integer(500));
+        pc2.set(pid(w, "temperature"), Value::integer(650));
+        const EntityId c2 = w.create_entity("charge", em, {52, 50}, pc2);
+        PropertyBag pv;
+        pv.set(pid(w, "integrity"), Value::integer(900));
+        const MaterialId stone = w.materials.id_of("stone");
+        CHECK(stone != kNoMaterial);
+        const EntityId vic = w.create_entity("victim", stone, {51, 50}, pv);
+        const EntityId far = w.create_entity("victim", stone, {90, 50}, pv);
+        w.advance_ticks_for_test(2);
+        CHECK(!w.find(c1)->alive);                  // consumed by the blast
+        CHECK(!w.find(c2)->alive);                  // chain detonation
+        const std::int64_t vi = tint(*w.find(vic), w, "integrity");
+        CHECK(vi < 900 && vi > 0);                  // attenuated AOE damage
+        CHECK(tint(*w.find(far), w, "integrity") == 900);  // outside radius
+    }
+
+    // (2) coating via combine + toxin injection on a penetrating blow ------
+    {
+        World w(302, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        const MaterialId night = w.materials.id_of("nightshade");
+        const MaterialId copper = w.materials.id_of("copper_metal");
+        CHECK(night != kNoMaterial && copper != kNoMaterial);
+        PropertyBag q;
+        q.set(pid(w, "quantity"), Value::integer(10));
+        const EntityId tox = w.create_entity("item", night, {51, 50}, q);
+        const EntityId blade = w.create_entity("item", copper, {51, 51}, q);
+        InteractionResult r = w.interact(mk_ctx(a, {tox, blade}, "combine", 0));
+        CHECK(r.completed);
+        CHECK(w.synthesized_.empty());              // coating, not synthesis
+        // nightshade toxicity 250 -> signed charge clamped to int8 range
+        CHECK(tint(*w.find(blade), w, "coat_toxin") == 128);
+        CHECK(tint(*w.find(tox), w, "integrity") == 0);   // toxicant spent
+
+        // wield the coated edge and land a penetrating blow on a body
+        w.relate(a, "wielding", blade);
+        const EntityId body = mk_body(w, {55, 50});
+        mk_part(w, body, "arm_l", "muscle", "arm_l", "arm", 0, 200);
+        const std::int64_t tl0 = tint(*w.find(body), w, "toxin_load", 0);
+        InteractionResult hit = w.interact(mk_ctx(a, {body}, "impact", 300));
+        CHECK(hit.completed);
+        CHECK(tint(*w.find(body), w, "toxin_load") > tl0);
+        CHECK(tint(*w.find(blade), w, "coat_toxin") < 128); // charge spent
+    }
+
+    // (3) antidote: negative-toxicity draught scrubs toxin_load ------------
+    {
+        World w(303, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        tseti(*w.find(a), w, "toxin_load", 600);
+        const MaterialId moss = w.materials.id_of("purifying_moss");
+        CHECK(moss != kNoMaterial);
+        PropertyBag q;
+        q.set(pid(w, "quantity"), Value::integer(5));
+        const EntityId m = w.create_entity("item", moss, {51, 50}, q);
+        InteractionResult r = w.interact(mk_ctx(a, {m}, "consume", 0));
+        CHECK(r.completed);
+        // tox -80 -> relief 80*2 = 160 off the blood
+        CHECK(tint(*w.find(a), w, "toxin_load") == 440);
+    }
+
+    // (4) emergent armor: rigid carried item attenuates + pays durability --
+    {
+        World w(304, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        const MaterialId iron = w.materials.id_of("iron_blade");
+        const MaterialId stone = w.materials.id_of("stone");
+        CHECK(iron != kNoMaterial && stone != kNoMaterial);
+        PropertyBag pv;
+        pv.set(pid(w, "integrity"), Value::integer(900));
+        const EntityId shield = w.create_entity("item", iron, {50, 51}, pv);
+        const EntityId armored = w.create_entity("item", stone, {51, 50}, pv);
+        const EntityId plain = w.create_entity("item", stone, {52, 50}, pv);
+        w.relate(armored, "wearing", shield);       // carried, not wielded
+        InteractionResult r1 = w.interact(mk_ctx(a, {armored}, "impact", 100));
+        InteractionResult r2 = w.interact(mk_ctx(a, {plain}, "impact", 100));
+        CHECK(r1.completed && r2.completed);
+        const std::int64_t i_arm = tint(*w.find(armored), w, "integrity");
+        const std::int64_t i_pln = tint(*w.find(plain), w, "integrity");
+        CHECK(i_arm > i_pln);                       // measurably less damage
+        CHECK(tint(*w.find(shield), w, "integrity") < 900); // paid durability
+    }
+
+    // (5) pollution: soot suppresses flora regrowth and decays ------------
+    {
+        WorldGenParams gp; gp.seed = 77;
+        World w1(gp.seed, "data"), w2(gp.seed, "data");
+        WorldGenerator gen;
+        CHECK(gen.generate(w1, gp));
+        CHECK(gen.generate(w2, gp));
+        // land cell with the best vegetation (most fruit potential)
+        int blx = -1, bly = -1, bveg = -1;
+        for (int y = 0; y < w1.terrain.h; ++y)
+            for (int x = 0; x < w1.terrain.w; ++x) {
+                const std::size_t ci =
+                    static_cast<std::size_t>(y) * w1.terrain.w + x;
+                if (w1.terrain.water[ci] != 0) continue;
+                if (w1.terrain.vegetation[ci] > bveg) {
+                    bveg = w1.terrain.vegetation[ci]; blx = x; bly = y;
+                }
+            }
+        CHECK(blx >= 0);
+        const Vec2 pp = w1.terrain.cell_center(blx + w1.terrain.ox,
+                                             bly + w1.terrain.oy);
+        CHECK(w1.terrain.contains(pp));
+        auto mk_plant = [&](World& w) {
+            PropertyBag pb;
+            pb.set(pid(w, "fruit_count"), Value::integer(0));
+            pb.set(pid(w, "max_fruit"), Value::integer(1000000));
+            pb.set(pid(w, "fruit_regrow_rate"), Value::integer(1000));
+            pb.set(pid(w, "fruit_credit"), Value::integer(0));
+            pb.set(pid(w, "fruit_spoil_rate"), Value::integer(0));
+            pb.set(pid(w, "integrity"), Value::integer(1000));
+            const MaterialId lw = w.materials.id_of("living_wood");
+            return w.create_entity("test_bush", lw, pp, pb);
+        };
+        const EntityId p1 = mk_plant(w1);
+        const EntityId p2 = mk_plant(w2);
+        w2.add_pollution(pp, 1000);
+        CHECK(w2.terrain.pollution_at(pp) == 1000);
+        w1.advance_ticks_for_test(60);
+        w2.advance_ticks_for_test(60);
+        const std::int64_t f1 = tint(*w1.find(p1), w1, "fruit_count");
+        const std::int64_t f2 = tint(*w2.find(p2), w2, "fruit_count");
+        CHECK(f1 > 0);
+        CHECK(f2 < f1);                            // soot chokes regrowth
+        // pollution fades linearly: 1000 - 60 ticks * 1 = 940
+        CHECK(w2.terrain.pollution_at(pp) == 940);
+
+        // a process/combine-class action also writes soot on its cell
+        const EntityId a = mk_sapient(w1, pp);
+        PropertyBag q;
+        q.set(pid(w1, "quantity"), Value::integer(5));
+        const MaterialId berry = w1.materials.id_of("wild_berries");
+        const EntityId it = w1.create_entity("item", berry, pp, q);
+        const std::int32_t before = w1.terrain.pollution_at(w1.find(it)->pos);
+        InteractionResult rr = w1.interact(mk_ctx(a, {it}, "process", 0));
+        CHECK(rr.completed);
+        CHECK(w1.terrain.pollution_at(w1.find(it)->pos) > before);
+    }
+
+    // (6) metabolic brain cost: bigger connectome burns more ---------------
+    {
+        World w(305, "data");
+        auto mk_brained = [&](std::int8_t pop) {
+            const EntityId id = mk_sapient(w, {50, 50});
+            BrainGenome g = brain_default_genome();
+            for (int m = 0; m < kBrainModuleCount; ++m) g.slow[m] = pop;
+            brainnet_sanitize(g.slow);
+            brain_install_spawn(w, id, g);
+            w.mind(id);
+            return id;
+        };
+        const EntityId small = mk_brained(4);     // 48 neurons
+        const EntityId big = mk_brained(80);      // 960 neurons
+        (void)brain_decide(w, small);
+        (void)brain_decide(w, big);
+        w.advance_ticks_for_test(10);
+        const std::int64_t hs = tint(*w.find(small), w, "hunger");
+        const std::int64_t hb = tint(*w.find(big), w, "hunger");
+        CHECK(hb > hs);                           // calorie cost scales w/ neurons
+        // save/load keeps brain state + hash identical (format v29)
+        const std::string path = "/tmp/simlab_coevo_save.bin";
+        const std::uint64_t h = w.state_hash();
+        CHECK(w.save(path));
+        World w3(305, "data");
+        CHECK(w3.load(path));
+        CHECK(w3.state_hash() == h);
+    }
+
+    // (7) connectome mutation: offspring carry a sanitized 96-byte block --
+    {
+        World w(306, "data");
+        BrainGenome ga = brain_default_genome();
+        BrainGenome gb = brain_default_genome();
+        for (std::size_t t = 0; t < kBrainTractCount; ++t)
+            gb.slow[18 + t] = static_cast<std::int8_t>(10 + (t % 50));
+        brainnet_sanitize(gb.slow);
+        int differ = 0;
+        EntityId aid = 1000;
+        for (EntityId bid = 2000; bid < 2200; ++bid, ++aid) {
+            BrainGenome c = brain_child_genome(w, aid, bid, ga, gb);
+            CHECK(c.valid);
+            CHECK(c.slow.size() == kConnectomeBytes);
+            const BrainNetParams p = brainnet_params_of(c);
+            CHECK(p.threshold >= 320 && p.threshold <= 1280);
+            CHECK(p.pops[0] <= 100);
+            if (c.slow != ga.slow && c.slow != gb.slow) ++differ;
+        }
+        CHECK(differ > 0);      // crossover+mutation yields variation
+    }
+
+    // (8) scarcity survival: the GenePool tie-break accrues in milli-ticks -
+    {
+        World w(307, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        tseti(*w.find(a), w, "hunger", 960);
+        w.advance_ticks_for_test(10);
+        const std::int64_t sc1 = tint(*w.find(a), w, "scarcity_survived");
+        CHECK(sc1 > 0);
+        CHECK(sc1 <= 20000);                        // <= starving milli-ticks
+        w.advance_ticks_for_test(10);
+        const std::int64_t sc2 = tint(*w.find(a), w, "scarcity_survived");
+        CHECK(sc2 > sc1);                           // keeps accumulating
+    }
+}
+
+static void test_conditioning() {
+
+    // (1) physical effort: endurance discounts energy, strain accrues gross -
+    {
+        World w(311, "data");
+        const EntityId fit = mk_sapient(w, {50, 50});
+        const EntityId unfit = mk_sapient(w, {50, 200});
+        for (EntityId a : {fit, unfit}) {
+            tseti(*w.find(a), w, "energy", 100000);
+            tseti(*w.find(a), w, "endurance_base", 0);
+            tseti(*w.find(a), w, "metabolism", 0);    // drift off: exact props
+        }
+        tseti(*w.find(fit), w, "endurance", 1000);
+        tseti(*w.find(unfit), w, "endurance", 0);
+        auto mv = [&](EntityId a, int y) {
+            InteractionContext c;
+            c.actor = a; c.parameters.action = "move";
+            c.parameters.ticks = 1;
+            c.parameters.destination = {90, y};
+            c.parameters.has_destination = true;
+            return w.interact(c);
+        };
+        CHECK(mv(fit, 50).completed);
+        CHECK(mv(unfit, 200).completed);
+        const std::int64_t ef = tint(*w.find(fit), w, "energy");
+        const std::int64_t eu = tint(*w.find(unfit), w, "energy");
+        CHECK(eu < ef);                    // fit body paid less for same stride
+        // exertion accrued on the GROSS cost — identical strain both
+        const std::int64_t xf = tint(*w.find(fit), w, "exertion");
+        const std::int64_t xu = tint(*w.find(unfit), w, "exertion");
+        CHECK(xf > 0 && xu == xf);
+    }
+
+    // (2) rest supercompensation: fed rest converts strain to endurance ----
+    {
+        World w(312, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        tseti(*w.find(a), w, "endurance", 500);
+        tseti(*w.find(a), w, "endurance_base", 400);
+        tseti(*w.find(a), w, "plasticity", 1000);
+        tseti(*w.find(a), w, "exertion", 500000);
+        tseti(*w.find(a), w, "hunger", 0);
+        tseti(*w.find(a), w, "thirst", 0);
+        tseti(*w.find(a), w, "fatigue", 500);
+        InteractionResult r = w.interact(mk_ctx(a, {}, "rest", 0));
+        CHECK(r.completed);
+        // gain = 500000 * 1000 / 10000 = 50000 mp = 50 permille (fed)
+        CHECK(tint(*w.find(a), w, "endurance") == 550);
+        CHECK(tint(*w.find(a), w, "exertion") == 0);       // bout absorbed
+        // recovery boosted by conditioning: 20 * (1000 + 500/2)/1000 = 25
+        CHECK(tint(*w.find(a), w, "fatigue") == 475);
+
+        // unfed rest: gain quartered, credit keeps the sub-permille tail
+        const EntityId b = mk_sapient(w, {60, 50});
+        tseti(*w.find(b), w, "endurance", 500);
+        tseti(*w.find(b), w, "endurance_base", 400);
+        tseti(*w.find(b), w, "plasticity", 1000);
+        tseti(*w.find(b), w, "exertion", 500000);
+        tseti(*w.find(b), w, "hunger", 900);
+        tseti(*w.find(b), w, "thirst", 0);
+        CHECK(w.interact(mk_ctx(b, {}, "rest", 0)).completed);
+        // 50000/4 = 12500 mp -> +12 permille, 500 mp rides in credit
+        CHECK(tint(*w.find(b), w, "endurance") == 512);
+        CHECK(tint(*w.find(b), w, "endurance_credit") == 500);
+
+        // plasticity doubles the gain rate (heritable locus)
+        const EntityId c = mk_sapient(w, {70, 50});
+        tseti(*w.find(c), w, "endurance", 500);
+        tseti(*w.find(c), w, "endurance_base", 400);
+        tseti(*w.find(c), w, "plasticity", 2000);
+        tseti(*w.find(c), w, "exertion", 500000);
+        tseti(*w.find(c), w, "hunger", 0);
+        tseti(*w.find(c), w, "thirst", 0);
+        CHECK(w.interact(mk_ctx(c, {}, "rest", 0)).completed);
+        CHECK(tint(*w.find(c), w, "endurance") == 600);
+    }
+
+    // (3) disuse decay toward the genetic floor + strain shields decay ------
+    {
+        World w(313, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        tseti(*w.find(a), w, "endurance", 700);
+        tseti(*w.find(a), w, "endurance_base", 500);
+        tseti(*w.find(a), w, "metabolism", 200);   // drift runs, no starvation
+        w.advance_ticks_for_test(500);
+        // 2 permille / 100 idle ticks -> 500 ticks = -10 -> 690 (> floor 500)
+        CHECK(tint(*w.find(a), w, "endurance") == 690);
+        w.advance_ticks_for_test(9500);
+        // total idle 10000 ticks -> -200 permille decay, the 500 floor binds
+        CHECK(tint(*w.find(a), w, "endurance") == 500);
+
+        // fresh strain pauses disuse: strain must cover the whole window
+        const EntityId b = mk_sapient(w, {60, 50});
+        tseti(*w.find(b), w, "endurance", 800);
+        tseti(*w.find(b), w, "endurance_base", 500);
+        tseti(*w.find(b), w, "metabolism", 200);
+        tseti(*w.find(b), w, "exertion", 80000);   // exactly 200 ticks of strain
+        w.advance_ticks_for_test(200);
+        // strain covered the whole window -> zero disuse decay
+        CHECK(tint(*w.find(b), w, "endurance") == 800);
+        CHECK(tint(*w.find(b), w, "exertion") == 0);
+    }
+
+    // (4) swim strokes cheaper when conditioned ------------------------------
+    {
+        World w = maritime_world(314, 4, 100);
+        const EntityId fit = mk_sapient(w, {9 * 16 + 8, 6 * 16 + 8});
+        const EntityId unfit = mk_sapient(w, {9 * 16 + 8, 8 * 16 + 8});
+        tseti(*w.find(fit), w, "endurance", 1000);
+        tseti(*w.find(unfit), w, "endurance", 0);
+        const Vec2 deep{11 * 16, 6 * 16};
+        const std::int64_t cf = lawutil::swim_stroke_cost(w, *w.find(fit), deep);
+        const std::int64_t cu = lawutil::swim_stroke_cost(w, *w.find(unfit), deep);
+        CHECK(cf > 0 && cu > cf);
+        CHECK(cf * 1000 / cu >= 640 && cf * 1000 / cu <= 660);  // ~65%
+    }
+
+    // (5) Baldwin heredity: child starts at its own endurance_base allele --
+    {
+        World w(315, "data");
+        const EntityId pa = mk_sapient(w, {50, 50});
+        const EntityId pb = mk_sapient(w, {52, 50});
+        for (EntityId e : {pa, pb}) {
+            tseti(*w.find(e), w, "age", 300);
+            tseti(*w.find(e), w, "endurance_base", 500);
+            tseti(*w.find(e), w, "plasticity", 1000);
+        }
+        tseti(*w.find(pa), w, "endurance", 800);   // trained parent
+        const PropId peb = tpid(w, "endurance_base"),
+                   ppl = tpid(w, "plasticity");
+        // identical locus sets (sorted by PropId) -> compatible genomes
+        std::vector<std::pair<PropId, std::int64_t>> loci = {
+            {std::min(peb, ppl), peb == std::min(peb, ppl) ? 500 : 1000},
+            {std::max(peb, ppl), peb == std::min(peb, ppl) ? 1000 : 500}};
+        for (EntityId e : {pa, pb}) w.find(e)->genome.loci = loci;
+        InteractionResult r = w.interact(mk_ctx(pa, {pb}, "reproduce", 0));
+        CHECK(r.completed);
+        CHECK(r.spawned.size() == 1);
+        Entity* child = w.find(r.spawned[0]);
+        CHECK(child != nullptr);
+        // child endurance == its own (recombined) endurance_base allele —
+        // the parent's trained 800 does NOT pass through props
+        CHECK(tint(*child, w, "endurance") == tint(*child, w, "endurance_base"));
+        CHECK(tint(*child, w, "endurance") < 800);
+        CHECK(tint(*child, w, "plasticity") > 0);
+    }
+
+    // (6) sensor tail: endurance + peril + want_cross channels ---------------
+    {
+        World w(316, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        tseti(*w.find(a), w, "endurance", 640);
+        w.mind(a);
+        SensorVec s = sensor_encode(w, a);
+        CHECK(s[kChanEndurance] == sensor_norm(640, 1000));
+        CHECK(s[kChanWaterPeril] == 0 && s[kChanCrossWish] == 0);
+        AgentMind& m = w.mind(a);
+        m.belief("peril:deep_water").confidence = 800;
+        m.belief("want_cross").confidence = 400;
+        s = sensor_encode(w, a);
+        CHECK(s[kChanWaterPeril] == sensor_norm(800, 1000));
+        CHECK(s[kChanCrossWish] == sensor_norm(400, 1000));
+    }
+
+    // (7) label channel 25 reports endurance deltas --------------------------
+    {
+        World w(317, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        const PropId p_en = tpid(w, "endurance");
+        SensorVec pre{};
+        CausalEvent ev;
+        ev.changes.push_back({a, p_en, Value::integer(500),
+                              Value::integer(560), true});
+        LabelVec y = sensor_label(w, ev, a, pre);
+        CHECK(y[25] == static_cast<std::int8_t>(60 * 127 / 1000));
+    }
+
+    // (8) save/load roundtrip preserves conditioning state -------------------
+    {
+        World w(318, "data");
+        const EntityId a = mk_sapient(w, {50, 50});
+        tseti(*w.find(a), w, "endurance", 777);
+        tseti(*w.find(a), w, "endurance_base", 600);
+        tseti(*w.find(a), w, "plasticity", 1400);
+        tseti(*w.find(a), w, "exertion", 12345);
+        const std::uint64_t h = w.state_hash();
+        const std::string path = "/tmp/simlab_conditioning_save.bin";
+        CHECK(w.save(path));
+        World w2(1, "data");
+        CHECK(w2.load(path));
+        CHECK(w2.state_hash() == h);
+        CHECK(tint(*w2.find(a), w2, "endurance") == 777);
+        CHECK(tint(*w2.find(a), w2, "exertion") == 12345);
+    }
+}
+
+static void test_parallel_think() {
+    auto build = [](std::uint64_t seed) {
+        World w(seed, "data");
+        PrimordialParams pp; pp.seed = static_cast<int>(seed); pp.grid = 48;
+        pp.tribes = 1; pp.per_tribe = 3;
+        build_primordial(w, pp);
+        return w;
+    };
+    World a = build(31), b = build(31), c = build(31);
+    DriverState sa; sa.curiosity = true; sa.concurrent = true;
+    sa.brain_control = true;                    // 100% neural, sequential
+    DriverState sb = sa; sb.parallel_think = true; sb.think_threads = 1;
+    DriverState sc = sa; sc.parallel_think = true; sc.think_threads = 8;
+    for (int i = 0; i < 60; ++i) {
+        autonomous_cycle(a, &sa);
+        autonomous_cycle(b, &sb);
+        autonomous_cycle(c, &sc);
+    }
+    const auto ha = a.state_hash(), hb = b.state_hash(), hc = c.state_hash();
+    std::printf("  parallel_think: seq=%016llx t1=%016llx t8=%016llx\n",
+                (unsigned long long)ha, (unsigned long long)hb,
+                (unsigned long long)hc);
+    CHECK(hb == hc);              // thread-count invariant — the hard guarantee
+    CHECK(a.brains_ && b.brains_ && c.brains_);
+    CHECK(b.brains_->slots.size() == c.brains_->slots.size());
+    // parallel mode is allowed to differ from sequential (frozen-snapshot
+    // semantics) — assert only that it stays deterministic, which hb==hc
+    // across two independently-threaded runs already proves.
+    (void)ha;
+}
+
+static void test_culture_archaeology() {
+
+    // (1) engrave neural payload + same-language assimilation -------------
+    {
+        World w(401, "data");
+        w.brain_shadow = true;
+        const EntityId sage = mk_person(w, {0, 0});
+        const EntityId reader = mk_person(w, {20, 0});
+        lang_person(w, sage, "person", 600, 2);
+        lang_person(w, reader, "person", 600, 2);
+        w.mind(sage).discoveries["method:x"] =
+            mk_record("method:x", DiscoveryStatus::Verified);
+        w.advance_ticks_for_test(1);           // coin language_ids
+        const PropId pl = tpid(w, "language_id");
+        tseti(*w.find(reader), w, "language_id",
+              tint(*w.find(sage), w, "language_id"));  // same tongue
+        // brains for both
+        const BrainGenome g = brain_default_genome();
+        brain_install_spawn(w, sage, g);
+        brain_install_spawn(w, reader, g);
+        // inject one high-charge transition into the sage's replay ring —
+        // stands in for a lived synthesis/discovery experience
+        {
+            BrainSlot& ss = w.brains_->slots[sage];
+            Transition t{};
+            t.valid = true; t.charge = 800; t.sigma = 500;
+            t.a[10] = 100;                      // combine
+            for (int i = 0; i < 96; ++i) t.wh[i] = static_cast<std::int8_t>((i * 7) % 13 - 6);
+            for (int i = 0; i < 64; ++i) t.w1h[i] = static_cast<std::int8_t>((i * 5) % 11 - 5);
+            for (int i = 0; i < kLabelChannels; ++i) t.y[i] = static_cast<std::int8_t>((i * 3) % 9 - 4);
+            ss.replay[0] = t; ss.replay_count = 1; ss.replay_next = 1;
+        }
+        const std::int32_t rvalid0 = [&]() {
+            const BrainSlot& rs = w.brains_->slots[reader];
+            std::int32_t n = 0;
+            for (int i = 0; i < 16; ++i) if (rs.replay[i].valid) ++n;
+            return n;
+        }();
+        // carve on granite (inscription-capable surface)
+        const MaterialId granite = w.materials.id_of("granite");
+        CHECK(granite != kNoMaterial);
+        const EntityId stone = w.create_entity("slab", granite, {10, 0});
+        CHECK(w.interact(mk_ctx(sage, {stone}, "engrave", 0,
+                                "method:x")).completed);
+        // the Inscription child carries the neural payload
+        const PropId p_art = tpid(w, "artifact_engrams");
+        Entity* ins_e = nullptr;
+        for (const auto& ep : w.entities)
+            if (ep->alive && ep->kind_name == SIMLAB_KIND("inscription")) {
+                ins_e = ep.get(); break;
+            }
+        CHECK(ins_e != nullptr);
+        const Value* av = w.prop_of(*ins_e, p_art);
+        CHECK(av && av->type == ValType::Text && !av->s.empty());
+        const std::vector<EngramPayload> eps = engram_decode(av->s);
+        CHECK(eps.size() == 1);
+        CHECK(eps[0].verb == 10);
+        CHECK(eps[0].charge == 800);
+        // heir reads -> brain_assimilate replays the engram at full strength
+        CHECK(w.interact(mk_ctx(reader, {stone}, "read", 0)).completed);
+        const BrainSlot& rs = w.brains_->slots[reader];
+        std::int32_t rvalid1 = 0;
+        for (int i = 0; i < 16; ++i) if (rs.replay[i].valid) ++rvalid1;
+        CHECK(rvalid1 > rvalid0);
+        // a synth recipe on the payload surfaces as a teachable claim
+        // (no synthesis here -> synth==0, claim absent; just check decode)
+        CHECK(eps[0].synth == 0);
+        (void)pl;
+    }
+
+    // (2) dead-language gate: comprehension scales with tongue kinship ----
+    {
+        // unit level: tongue_kinship + comp math mirrored from the read path
+        CHECK(tongue_kinship(777, 777) == 1000);
+        CHECK(tongue_kinship(777, 0) == 0);
+        CHECK(tongue_kinship(0, 0) == 0);
+        // brain_assimilate dose-response: comp=1000 moves more weights
+        // than comp=250, comp=0 moves nothing.
+        World w(402, "data");
+        w.brain_shadow = true;
+        auto agent = [&](Vec2 p) {
+            const EntityId id = mk_sapient(w, p);
+            brain_install_spawn(w, id, brain_default_genome());
+            return id;
+        };
+        const EntityId c0 = agent({0, 0});
+        const EntityId c1000 = agent({10, 0});
+        const EntityId c250 = agent({20, 0});
+        EngramPayload ep;
+        ep.verb = 10; ep.charge = 800; ep.sigma = 500;
+        for (int i = 0; i < 96; ++i) ep.wh[i] = 120;
+        for (int i = 0; i < 64; ++i) ep.w1h[i] = 100;
+        for (int i = 0; i < kLabelChannels; ++i) ep.y[i] = -120;
+        // snapshot total |membrane| across each agent's net; assimilate
+        // injects the engram pattern as scaled currents + 4 settle ticks,
+        // so a bigger comprehension dose must displace the network more.
+        auto snap_abs = [&](EntityId id) {
+            const BrainNet& n = w.brains_->slots[id].net;
+            std::int64_t d = 0;
+            for (const BrainNeuronState& ns : n.st)
+                d += std::abs(static_cast<int>(ns.membrane));
+            return d;
+        };
+        auto diff_vs = [&](EntityId id, std::int64_t before) {
+            return std::abs(snap_abs(id) - before);
+        };
+        const std::int64_t s0 = snap_abs(c0);
+        const std::int64_t s1 = snap_abs(c1000);
+        const std::int64_t s2 = snap_abs(c250);
+        brain_assimilate(w, c0, ep.verb, ep.charge, ep.sigma, 1,
+                         ep.wh.data(), ep.w1h.data(), ep.y.data(), 0);
+        brain_assimilate(w, c1000, ep.verb, ep.charge, ep.sigma, 2,
+                         ep.wh.data(), ep.w1h.data(), ep.y.data(), 1000);
+        brain_assimilate(w, c250, ep.verb, ep.charge, ep.sigma, 3,
+                         ep.wh.data(), ep.w1h.data(), ep.y.data(), 250);
+        const std::int64_t d0 = diff_vs(c0, s0);
+        const std::int64_t d1000 = diff_vs(c1000, s1);
+        const std::int64_t d250 = diff_vs(c250, s2);
+        CHECK(d0 == 0);                     // comp=0: nothing learned
+        CHECK(d1000 > 0);
+        CHECK(d250 > 0);
+        CHECK(d1000 > d250);                // dead language teaches less
+        CHECK(w.brains_->slots[c0].replay_count == 0);
+        CHECK(w.brains_->slots[c1000].replay_count == 1);
+        CHECK(w.brains_->slots[c250].replay_count == 1);
+    }
+
+    // (3) oral transmission: elder taboo -> youth, depth + drift ----------
+    {
+        World w(403, "data");
+        const EntityId elder = mk_person(w, {0, 0});
+        const EntityId youth = mk_person(w, {10, 0});
+        tseti(*w.find(elder), w, "language_id", 777);
+        tseti(*w.find(youth), w, "language_id", 777);
+        w.mind(elder); w.mind(youth);
+        const PropId p_fl = pid(w, "flammability");
+        CHECK(p_fl != kNoProp);
+        AgentMind::DoctrineSlot d;
+        d.trig_kind = 0; d.trig_prop = p_fl; d.trig_thr = 500;
+        d.verb = -1; d.valence = -850; d.depth = 0;
+        d.seed = 12345; d.last_tick = 0;
+        w.mind(elder).doctrines.push_back(d);
+        w.advance_ticks_for_test(150);      // one oral period fires
+        const AgentMind& ym = w.mind(youth);
+        CHECK(ym.doctrines.size() == 1);
+        const AgentMind::DoctrineSlot& cp = ym.doctrines.front();
+        CHECK(cp.depth == 1);               // one retelling survived
+        CHECK(cp.valence <= -807 && cp.valence >= -892);  // +-5% drift
+        CHECK(cp.trig_prop == p_fl && cp.trig_thr == 500);
+        // elder's own slot untouched (depth stays 0 — he witnessed it)
+        CHECK(w.mind(elder).doctrines.front().depth == 0);
+        // deterministic: same seed+path -> identical doctrine state
+        World w2(403, "data");
+        const EntityId e2 = mk_person(w2, {0, 0});
+        const EntityId y2 = mk_person(w2, {10, 0});
+        tseti(*w2.find(e2), w2, "language_id", 777);
+        tseti(*w2.find(y2), w2, "language_id", 777);
+        w2.mind(e2); w2.mind(y2);
+        w2.mind(e2).doctrines.push_back(d);
+        w2.advance_ticks_for_test(150);
+        CHECK(w2.state_hash() == w.state_hash());
+    }
+
+    // (4) taboo bias + starvation override -------------------------------
+    {
+        World w(404, "data");
+        const EntityId actor = mk_person(w, {0, 0});
+        const MaterialId em = w.materials.id_of("energetic_mix");
+        CHECK(em != kNoMaterial);
+        PropertyBag q;
+        q.set(pid(w, "quantity"), Value::integer(5));
+        const EntityId fuel = w.create_entity("item", em, {5, 0}, q);
+        const EntityId rock = w.create_entity("item",
+            w.materials.id_of("stone"), {6, 0}, q);
+        AgentMind& m = w.mind(actor);
+        const PropId p_fl = pid(w, "flammability");
+        AgentMind::DoctrineSlot d;
+        d.trig_kind = 0; d.trig_prop = p_fl; d.trig_thr = 500;
+        d.verb = -1; d.valence = -850; d.depth = 0;
+        d.seed = 7; d.last_tick = 0;
+        m.doctrines.push_back(d);
+        const Entity& ae = *w.find(actor);
+        // flammable target -> strong negative bias; stone -> none
+        const std::int64_t b_fuel =
+            doctrine_bias_for(w, m, ae, 0, w.find(fuel));
+        const std::int64_t b_rock =
+            doctrine_bias_for(w, m, ae, 0, w.find(rock));
+        CHECK(b_fuel < 0);
+        CHECK(b_rock == 0);
+        // verb-restricted doctrine ignores other verbs
+        m.doctrines.front().verb = 5;      // share only
+        CHECK(doctrine_bias_for(w, m, ae, 0, w.find(fuel)) == 0);
+        CHECK(doctrine_bias_for(w, m, ae, 5, w.find(fuel)) < 0);
+        m.doctrines.front().verb = -1;
+        // acute starvation (>900) overrides taboo and reverence alike
+        tseti(*w.find(actor), w, "hunger", 950);
+        CHECK(doctrine_bias_for(w, m, ae, 0, w.find(fuel)) == 0);
+        tseti(*w.find(actor), w, "hunger", 100);
+        // myth_record_line emits the [MYTH] block deterministically
+        const std::string line =
+            myth_record_line(m.doctrines.front(), 777, "Fire's Debt",
+                             "touch not the burning gift");
+        CHECK(line.rfind("[MYTH]", 0) == 0);
+        CHECK(line.find("title=Fire's Debt") != std::string::npos);
+        CHECK(line.find("generation=0") != std::string::npos);
+        CHECK(line.find("valence=-850") != std::string::npos);
+    }
+
+    // (5) persistence: doctrines survive save/load bit-exact --------------
+    {
+        World w(405, "data");
+        const EntityId elder = mk_person(w, {0, 0});
+        const EntityId youth = mk_person(w, {10, 0});
+        tseti(*w.find(elder), w, "language_id", 777);
+        tseti(*w.find(youth), w, "language_id", 777);
+        w.mind(elder); w.mind(youth);
+        const PropId p_fl = pid(w, "flammability");
+        AgentMind::DoctrineSlot d;
+        d.trig_kind = 0; d.trig_prop = p_fl; d.trig_thr = 500;
+        d.verb = -1; d.valence = -850; d.depth = 0;
+        d.seed = 99; d.last_tick = 42;
+        w.mind(elder).doctrines.push_back(d);
+        w.mind(youth).doctrine_accum = 73;
+        w.advance_ticks_for_test(150);
+        const std::uint64_t h0 = w.state_hash();
+        const std::string path = "/tmp/simlab_culture_save.bin";
+        CHECK(w.save(path));
+        World w2(405, "data");
+        CHECK(w2.load(path));
+        CHECK(w2.state_hash() == h0);
+        const AgentMind* ym = w2.find_mind(youth);
+        CHECK(ym && ym->doctrines.size() == 1);
+        CHECK(ym->doctrines.front().depth == 1);
+        CHECK(ym->doctrine_accum == w.mind(youth).doctrine_accum);
+        const AgentMind* em = w2.find_mind(elder);
+        CHECK(em && em->doctrines.size() == 1);
+        CHECK(em->doctrines.front().valence == -850);
+        // usable after load: another oral period keeps transmitting
+        w2.advance_ticks_for_test(150);
+        CHECK(w2.state_hash() == w.state_hash() ||
+              w2.minds_.count(youth) == 1);
+    }
+}
+
+// ---- Structural Engineering, Siege Collapse & Terrain Conduction (v28) ----
+static void test_structural_siege_physics() {
+    WorldGenParams gp;
+    gp.seed = 909; gp.grid_w = 48; gp.grid_h = 48; gp.cell_size = 16;
+    gp.sea_level = -5000;               // keep the test plot dry
+    WorldGenerator gen;
+    const Vec2 CEN = {24 * 16 + 8, 24 * 16 + 8};   // global cell (24,24)
+
+    auto make_world = [&](std::uint64_t seed) {
+        World w(seed, "data");
+        WorldGenParams p = gp; p.seed = seed;
+        CHECK(gen.generate(w, p));
+        return w;
+    };
+    auto caveins = [](World& w) {
+        int n = 0;
+        for (const CausalEvent& ev : w.ledger.history())
+            if (ev.action == "cave_in") ++n;
+        return n;
+    };
+    auto surges = [](World& w) {
+        int n = 0;
+        for (const CausalEvent& ev : w.ledger.history())
+            if (ev.action == "conduct_surge") ++n;
+        return n;
+    };
+    auto cell_field = [](World& w, Vec2 p, int which) -> std::int64_t {
+        if (!w.terrain.contains(p) ||
+            w.terrain.support_strength.size() != w.terrain.elevation.size())
+            return -1;
+        const std::size_t ci = w.terrain.index(p);
+        if (which == 0) return w.terrain.support_strength[ci];
+        if (which == 1) return w.terrain.overburden_load[ci];
+        return w.terrain.conductivity[ci];
+    };
+    auto mk_enclosure = [&](World& w, Vec2 pos, std::int64_t rad) {
+        PropertyBag pb;
+        const PropId pr = tpid(w, "footprint_radius");
+        const PropId pi = tpid(w, "integrity");
+        const PropId pw = tpid(w, "weather_resistance");
+        if (pr != kNoProp) pb.set(pr, Value::integer(rad));
+        if (pi != kNoProp) pb.set(pi, Value::integer(1000));
+        if (pw != kNoProp) pb.set(pw, Value::integer(1000));
+        return w.create_entity("enclosure", w.materials.id_of("stone"),
+                               pos, pb);
+    };
+    auto mk_pillar = [&](World& w, Vec2 pos, std::int64_t integ = -1) {
+        PropertyBag pb;
+        if (integ >= 0) {
+            const PropId pi = tpid(w, "integrity");
+            if (pi != kNoProp) pb.set(pi, Value::integer(integ));
+        }
+        return w.create_entity("pillar", w.materials.id_of("granite"),
+                               pos, pb);
+    };
+    auto mk_victim = [&](World& w, Vec2 pos) {
+        EntityId v = w.create_entity("test_victim",
+            w.materials.id_of("flesh"), pos, {});
+        Entity* e = w.find(v);
+        tseti(*e, w, "integrity", 500);
+        tseti(*e, w, "fatigue", 0);
+        return v;
+    };
+
+    // (1) Unsupported roof edge collapses; pillar grid holds the same roof -
+    {
+        World w = make_world(909);
+        mk_enclosure(w, CEN, 48);           // covers ~ +/-3 cells
+        // victim stands on a d=3 edge cell: only 231 support < 240 roof
+        const EntityId vic = mk_victim(w, {CEN.x + 48, CEN.y});
+        w.advance_ticks_for_test(4);
+        CHECK(caveins(w) >= 1);                    // roof gave way
+        bool saw_rubble_cell = false;
+        for (int gy = -5; gy <= 5 && !saw_rubble_cell; ++gy)
+            for (int gx = -5; gx <= 5 && !saw_rubble_cell; ++gx) {
+                const Vec2 p{CEN.x + gx * 16, CEN.y + gy * 16};
+                if (cell_field(w, p, 1) == 240 &&
+                    cell_field(w, p, 0) == 350)
+                    saw_rubble_cell = true;
+            }
+        CHECK(saw_rubble_cell);                   // tile re-supported by rubble
+        Entity* v2 = w.find(vic);
+        CHECK(!v2 || !v2->alive ||
+              tint(*v2, w, "integrity", 500) < 500 ||
+              tint(*v2, w, "fatigue", 0) > 0);
+    }
+    {
+        // same chamber with granite pillars on a 2-cell grid -> stable
+        World w = make_world(910);
+        mk_enclosure(w, CEN, 48);
+        for (int gy = -4; gy <= 4; gy += 2)
+            for (int gx = -4; gx <= 4; gx += 2)
+                mk_pillar(w, {CEN.x + gx * 16, CEN.y + gy * 16});
+        w.advance_ticks_for_test(6);
+        CHECK(caveins(w) == 0);                    // pillars hold the roof
+        CHECK(w.structural_margin_at(CEN) >= 0);
+        CHECK(cell_field(w, CEN, 0) > 0);          // pillars register
+    }
+
+    // (2) Siege demolition: blast kills a critical pillar -> cave-in --------
+    {
+        World w = make_world(911);
+        mk_enclosure(w, CEN, 96);           // wide roof, ~ +/-6 cells
+        // 8 pillars: N/S/E/W at r=96 + 4 diagonals at r~90 — every covered
+        // cell stays within Chebyshev-3 of a pillar (baseline stable)
+        for (int s = -1; s <= 1; s += 2) {
+            mk_pillar(w, {CEN.x + s * 96, CEN.y});
+            mk_pillar(w, {CEN.x, CEN.y + s * 96});
+            mk_pillar(w, {CEN.x + s * 64, CEN.y + s * 64});
+            mk_pillar(w, {CEN.x + s * 64, CEN.y - s * 64});
+        }
+        const EntityId vic = mk_victim(w, {CEN.x + 80, CEN.y});  // cell (5,0)
+        w.advance_ticks_for_test(3);
+        CHECK(caveins(w) == 0);                    // baseline stable
+        // fragile charge beside the east pillar, pre-heated to prime
+        const EntityId charge = w.create_entity("charge",
+            w.materials.id_of("energetic_mix"),
+            {CEN.x + 100, CEN.y}, {});
+        CHECK(charge != kNoEntity);
+        Entity* ce = w.find(charge);
+        tseti(*ce, w, "temperature", 800);          // >700 deciC primes it
+        // weaken the east pillar so the blast finishes it
+        for (EntityId pid2 : w.entities_of_kind(SIMLAB_KIND("pillar"))) {
+            Entity* pe = w.find(pid2);
+            if (!pe || !pe->alive) continue;
+            if (pe->pos.x == CEN.x + 96 && pe->pos.y == CEN.y)
+                tseti(*pe, w, "integrity", 60);
+        }
+        w.advance_ticks_for_test(10);
+        CHECK(caveins(w) >= 1);                    // roof followed the pillar
+        Entity* v2 = w.find(vic);
+        CHECK(!v2 || !v2->alive ||
+              tint(*v2, w, "integrity", 500) < 500 ||
+              tint(*v2, w, "fatigue", 0) > 0);
+    }
+
+    // (3) Thermal conduction along a metal chain vs stone control ---------
+    {
+        auto build = [&](std::uint64_t seed, const char* mat, World& w) {
+            WorldGenParams p = gp; p.seed = seed;
+            CHECK(gen.generate(w, p));
+            const MaterialId m = w.materials.id_of(mat);
+            for (int i = 0; i < 6; ++i)
+                w.create_entity("ingot", m, {CEN.x + i * 16, CEN.y}, {});
+        };
+        auto temp_at = [](World& w, int gx) {
+            int lx = 0, ly = 0;
+            CHECK(w.terrain.local_cell(gx, 24, lx, ly));
+            return w.terrain.temperature[
+                static_cast<std::size_t>(ly) * w.terrain.w + lx];
+        };
+        World wc(912, "data"), ws(912, "data");   // same seed: identical terrain
+        build(912, "iron_ingot", wc);              // conductivity 800
+        build(912, "stone", ws);                  // conductivity 200 (<300)
+        // heat the west end to 900 deciC, capture cold-end baseline
+        for (World* wp : {&wc, &ws}) {
+            int lx = 0, ly = 0;
+            CHECK(wp->terrain.local_cell(24, 24, lx, ly));
+            wp->terrain.temperature[
+                static_cast<std::size_t>(ly) * wp->terrain.w + lx] = 900;
+        }
+        const std::int32_t ws29_0 = temp_at(ws, 29);
+        wc.advance_ticks_for_test(14);
+        ws.advance_ticks_for_test(14);
+        CHECK(temp_at(wc, 29) > temp_at(ws, 29)); // heat crossed 5 cells
+        CHECK(temp_at(wc, 29) < 900);
+        CHECK(temp_at(ws, 29) == ws29_0);          // stone: no conduction
+    }
+
+    // (4) Surge conduction: 8-cell iron path, victim on the last cell -----
+    {
+        World w = make_world(914);
+        const MaterialId iron = w.materials.id_of("iron_ingot"); // cond 800
+        for (int i = 0; i < 8; ++i)
+            w.create_entity("ingot", iron,
+                {CEN.x + i * 16, CEN.y}, {});
+        const Vec2 far{CEN.x + 7 * 16, CEN.y};    // ON the last conductor
+        const EntityId vic = mk_victim(w, far);
+        w.conduct_surge(CEN, 2000);
+        CHECK(surges(w) == 1);
+        Entity* v2 = w.find(vic);
+        CHECK(v2 && v2->alive);
+        CHECK(tint(*v2, w, "integrity", 500) < 500);   // shocked
+        CHECK(tint(*v2, w, "fatigue", 0) > 0);         // stunned
+        int lx = 0, ly = 0;
+        CHECK(w.terrain.local_cell(24 + 7, 24, lx, ly));
+        CHECK(w.terrain.temperature[
+            static_cast<std::size_t>(ly) * w.terrain.w + lx] > 0);
+        // identical replay -> identical hash (determinism)
+        World w2 = make_world(914);
+        for (int i = 0; i < 8; ++i)
+            w2.create_entity("ingot", iron,
+                {CEN.x + i * 16, CEN.y}, {});
+        const EntityId vic2 = mk_victim(w2, far);
+        (void)vic2;
+        w2.conduct_surge(CEN, 2000);
+        CHECK(w2.state_hash() == w.state_hash());
+    }
+
+    // (5) Save v28 round-trip + post-load determinism ----------------------
+    {
+        World w = make_world(915);
+        mk_enclosure(w, CEN, 48);
+        for (int gy = -4; gy <= 4; gy += 2)
+            for (int gx = -4; gx <= 4; gx += 2)
+                mk_pillar(w, {CEN.x + gx * 16, CEN.y + gy * 16});
+        for (int i = 0; i < 6; ++i)
+            w.create_entity("ingot", w.materials.id_of("iron_ingot"),
+                {CEN.x + i * 16, CEN.y + 64}, {});
+        w.advance_ticks_for_test(6);
+        const std::uint64_t h1 = w.state_hash();
+        const char* path = "/tmp/simlab_struct_v28.bin";
+        CHECK(w.save(path));
+        World w2(1, "data");
+        CHECK(w2.load(path));
+        CHECK(w2.state_hash() == h1);
+        w.advance_ticks_for_test(4);
+        w2.advance_ticks_for_test(4);
+        CHECK(w2.state_hash() == w.state_hash());
+        std::remove(path);
+    }
+}
+
+int main(int argc, char** argv) {
+    // optional filter: ./tests <name> runs a single suite for fast iteration
+    const char* only = argc > 1 ? argv[1] : nullptr;
+#define RUN(t) do { if (!only || std::string(only) == #t) t(); } while (0)
+    RUN(test_registries);
+    RUN(test_new_material_data_only);
+    RUN(test_physics_property_driven);
+    RUN(test_unknown_interaction);
+    RUN(test_causal_chain);
+    RUN(test_determinism);
+    RUN(test_deposits);
+    RUN(test_relations);
+    RUN(test_worldgen);
+    RUN(test_worldgen_validation_catches_bad);
+    RUN(test_seed_system);
+    RUN(test_extraction);
+    RUN(test_processing);
+    RUN(test_fracture);
+    RUN(test_budgets_clock_thermal);
+    RUN(test_composition);
+    RUN(test_wielding);
+    RUN(test_geometry);
+    RUN(test_binding_types);
+    RUN(test_cognition);
+    RUN(test_phase5_needs_cognition);
+    RUN(test_phase1_audit);
+    RUN(test_phase2_complete);
+    RUN(test_phase2_placer);
+    RUN(test_phase3_complete);
+    RUN(test_phase6_discovery);
+    RUN(test_phase6_completion);
+    RUN(test_phase6_selfdefence);
+    RUN(test_phase7_biology);
+    RUN(test_phase8_social);
+    RUN(test_phase9_world);
+    RUN(test_fruit_cycle);
+    RUN(test_seed_bank);
+    RUN(test_edge_influx);
+    RUN(test_memory_engram);
+    RUN(test_cognitive_aptitudes);
+    RUN(test_attachment_and_parental_care);
+    RUN(test_primitive_social_psychology);
+
+    RUN(test_anatomical_trauma_and_bleeding);
+    RUN(test_lumen_mechanics_and_organ_coupling);
+    RUN(test_thermoregulation_immunity_neoplasm_and_epidemiology);
+    RUN(test_zoonosis_sterilization_and_burial);
+    RUN(test_plant_blight_monoculture_and_soil_cleansing);
+    RUN(test_vector_ecology_selection_and_herd_immunity);
+    RUN(test_causal_language_dialect_drift_and_inscriptions);
+    RUN(test_causal_language_syntax_rosetta_and_inscriptions);
+    RUN(test_inductive_economy_currency_inflation_and_credit);
+    RUN(test_political_legal_base_core_norms_authority_and_revolt);
+    RUN(test_architectural_base_core_enclosures_ergonomics_and_decay);
+    RUN(test_myth_oral_literature_rituals_and_diplomacy_base_core);
+    RUN(test_warfare_logistics_siege_and_emergent_weapons_rd);
+    RUN(test_render_snapshot_and_procedural_atlas);
+    RUN(test_primordial_genesis_true_playable);
+    RUN(test_patron_journal_planet_and_beacons);
+    RUN(test_maritime_swimming_drowning_and_watercraft);
+    RUN(test_trophic_ecology_seasons_and_apex);
+    RUN(test_domestication_agriculture_metallurgy);
+    RUN(test_quantitative_cognition_and_notation);
+    RUN(test_neural_core);
+    RUN(test_anatomical_modules);
+    RUN(test_sensory_motor);
+    RUN(test_memory_emotion);
+    RUN(test_plasticity);
+    RUN(test_cognition_planning);
+    RUN(test_language_social);
+    RUN(test_amphibian_evolution);
+    RUN(test_narrative_host);
+    RUN(test_open_ended_invention);
+    RUN(test_emergent_coevolution);
+    RUN(test_conditioning);
+    RUN(test_culture_archaeology);
+    RUN(test_structural_siege_physics);
+    RUN(test_gene_pool_evolution);
+    RUN(test_parallel_think);
+    RUN(test_infection_and_primitive_medicine);
+    RUN(test_neuro_psychopathology);
+    RUN(test_phase9_autonomous_civilization);
+#undef RUN
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

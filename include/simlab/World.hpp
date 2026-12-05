@@ -16,6 +16,7 @@
 #include "Properties.hpp"
 #include "Processes.hpp"
 #include "Relations.hpp"
+#include "SharedReg.hpp"
 #include "Species.hpp"
 #include "Rng.hpp"
 #include "Spatial.hpp"
@@ -23,8 +24,11 @@
 #include "Terrain.hpp"
 #include "Types.hpp"
 #include "Cognition.hpp"
+#include "Brain.hpp"
 
 namespace simlab {
+
+class GenePool;
 
 // ---- World Core -------------------------------------------------------------
 // Owns World Truth: clock, entities, registries, spatial index, causal ledger,
@@ -70,6 +74,8 @@ public:
     EntityId create_entity(const std::string& kind_name, MaterialId material,
                            Vec2 pos, const PropertyBag& overrides = {});
     Entity* find(EntityId id);
+    // Every entity ever created with this kind, creation order (alive or not).
+    const std::vector<EntityId>& entities_of_kind(const KindName& k) const;
     const Entity* find(EntityId id) const;
     std::vector<EntityId> entities_near(Vec2 p, std::int64_t radius) const;
     void destroy_entity(EntityId id);       // marks dead; id is never reused
@@ -148,6 +154,13 @@ public:
     void step() { advance_ticks(1); }
     // Advance n ticks with no action (used by long-horizon tests/tools).
     void advance_ticks_for_test(std::int64_t n) { advance_ticks(n); }
+    // Soot/filth write on a terrain cell (dirty-set tracked for decay).
+    void add_pollution(Vec2 p, std::int64_t delta);
+    // Read-only structural margin at p's cell (Sensor ch115):
+    // clamp((total_support - overburden_load) >> 2, -127, 127).
+    std::int64_t structural_margin_at(Vec2 p) const;
+    // Deterministic integer BFS conductive surge (tests/lightning hooks).
+    void conduct_surge(Vec2 p, std::int64_t volts);
     std::uint64_t state_hash() const;      // FNV-1a over all persistent state
     // Phase 12.1d: deterministic lexicon codex export (public API).
     std::string export_lexicon_codex() const;
@@ -186,6 +199,44 @@ public:
                 gen_cells_.emplace(gx, gy);
     }
 
+    // Herd immunity: does `host` carry immune memory matching the antigen
+    // of the strain entity `strain_id`? Used by every transmission route
+    // (and by coated weapons, Phase 12.6).
+    bool host_immune_to(EntityId host, std::int64_t strain_id) const;
+
+    // ---- speculative planning copy (Bước 3 / A1) ----
+    // Set ONLY on the throw-away worlds plan_multi() thinks with. A
+    // speculative world still runs the physics and body laws that decide
+    // whether an action works and what it does to the agent (law predict/
+    // commit; the thinking agent's needs/anatomy/infection via flush_needs;
+    // heat dissipation; its own memory decay), but freezes the rest of the
+    // local world: no per-entity metabolize pass, ecology_tick,
+    // language_tick, political_drift, myth_drift, terrain_wear_decay,
+    // witness learning or *_from_event social hooks.
+    // Never saved or hashed; real worlds keep it false.
+    bool speculative = false;
+    // Concurrent-time round (Primordial game driver, DriverState::concurrent):
+    // while set, interact() does NOT advance the clock per action; it keeps
+    // the longest action duration in `deferred_dt` and the driver advances
+    // the world once per round by that amount (actions of one round happen
+    // side by side, so a large population no longer starves each member of
+    // turns). Transient: never saved, hashed or cloned; default off.
+    bool defer_time = false;
+    // Physics ruleset bits (saved v19, hashed only when non-zero so legacy
+    // worlds keep their exact state_hash). kRulePrimordial (Genesis worlds):
+    // an awake animal resists being eaten whole; a living organism is not
+    // a hand tool. Laws read it; nothing else changes it after creation.
+    static constexpr std::uint32_t kRulePrimordial = 1u;
+    std::uint32_t ruleset = 0;
+    std::int64_t deferred_dt = 0;
+    // Time-warp LOD stride (viewer god-tool): >1 batches dormant metabolize
+    // catch-up and caches fresh perceive() memory writes for unmoved
+    // entities. Transient perf knob — never saved, hashed or cloned; the
+    // driver resets it to 1 when warp ends so normal play stays exact.
+    std::int64_t lod_stride_ = 1;
+    void set_lod_stride(std::int64_t s) { lod_stride_ = s < 1 ? 1 : s; }
+    std::int64_t lod_stride() const { return lod_stride_; }
+
     // ---- public state ----
     std::uint64_t seed = 0;
     // Worldgen provenance (0/empty when the world was not generated).
@@ -194,12 +245,14 @@ public:
     int gen_origin_x = 0, gen_origin_y = 0;   // global cell offset of terrain
     int gen_sea_level = 200;                  // worldgen config persisted for replay/validation
     SimulationClock clock_;
-    PropertyRegistry props;
-    MaterialRegistry materials;
-    DepositRegistry deposits;
-    ProcessRegistry processes;
-    SpeciesRegistry species;           // habitat data (data/species.txt, optional)
-    InfluxRegistry influx;             // edge-migration zones (data/influx.txt, optional)
+    // Content registries: immutable after load_content, SHARED (copy-on-write)
+    // between a world and its clones — see SharedReg.hpp.
+    SharedReg<PropertyRegistry> props;
+    SharedReg<MaterialRegistry> materials;
+    SharedReg<DepositRegistry> deposits;
+    SharedReg<ProcessRegistry> processes;
+    SharedReg<SpeciesRegistry> species;   // habitat data (data/species.txt, optional)
+    SharedReg<InfluxRegistry> influx;     // edge-migration zones (data/influx.txt, optional)
     RelationshipGraph relations;
     // Weighted social ties between agents (Phase 8): key = Relation{a,type,b}
     // ("trust"/"debt"/"authority"/...), value = signed weight [-1000,1000].
@@ -213,6 +266,34 @@ public:
     std::vector<std::unique_ptr<Entity>> entities;
     std::vector<std::shared_ptr<INaturalLawModel>> laws;   // stateless -> shared by clones
     std::map<EntityId, AgentMind> minds_;             // agent knowledge (not world truth)
+    // CL-1 shadow brains (Phase 1): shared_ptr so speculative clones alias
+    // the same store; ALL brain writes are guarded by `speculative` —
+    // planning copies observe but never learn. NOT part of state_hash
+    // (brain_state_hash() fingerprints it separately for replay tests).
+    bool brain_shadow = false;
+    std::shared_ptr<BrainStore> brains_;
+    // CL-1 Phase 4: optional read-only pointer to the persistent gene pool
+    // (viewer-owned, lives outside World). brain_slot() consults it on
+    // lazy init: 70% of fresh brains derive from pool donors, 30% stay
+    // hash-init. NOT copied by clone() (speculative worlds never inject)
+    // and NOT part of state_hash — the pool file is world INPUT, read
+    // deterministically at spawn time only.
+    const GenePool* gene_pool = nullptr;
+    // Open-ended invention: every material the laws synthesized at runtime,
+    // in creation order. `material` is the registry id assigned at commit;
+    // the rest is the deterministic recipe (parents/verb/temp band) the
+    // auto-cataloger narrates. Part of state_hash and save v22.
+    struct SynthRecord {
+        std::uint64_t synth_id = 0;
+        MaterialId material = kNoMaterial;
+        std::string verb;
+        MaterialId parent_a = kNoMaterial;
+        MaterialId parent_b = kNoMaterial;
+        std::int64_t temp_band = 0;
+        EntityId actor = kNoEntity;
+        std::uint64_t tick = 0;
+    };
+    std::vector<SynthRecord> synthesized_;
     // Empty when content loaded cleanly; otherwise the load_content() error.
     // On failure registries are left EMPTY (all-or-nothing), never half-loaded.
     std::string content_error;
@@ -233,6 +314,13 @@ private:
     void social_tithe(CausalEvent& ev, EntityId actor,
                       const std::vector<EntityId>& spawned);
     void metabolize(std::int64_t dt);
+    // Open-ended invention: register a synthesized material (idempotent on
+    // synth_id) and append its SynthRecord. Called from the spawn-commit
+    // path inside interact() — never from const predict().
+    MaterialId materialize_synth(const SpawnSpec::SynthSpec& spec,
+                                 EntityId actor);
+    // Phase 12.6: combat_morale drift toward the soldier's situation target.
+    void morale_drift(Entity& e, std::uint64_t ticks, CausalEvent& ev);
     // Phase 9 LOD helpers: need-drift math factored out so interact() can
     // flush pending drift for its participants BEFORE law prediction —
     // a dormant entity must present current needs to the laws that judge it.
@@ -270,6 +358,12 @@ private:
         // on blighted plants; soil_nutrient on nearby patches is the ash
         // fertilization credit that speeds regrowth.
         PropId yield_penalty = kNoProp, soil_nutrient = kNoProp;
+        // Phase 18 cultivation: `growth` accrues toward `growth_ticks`
+        // before fruiting is allowed; `irrigation_credit` ticks of watered
+        // soil lift the effective moisture the fruit drift sees, then burn
+        // down. Plain integer props — batch-exact under dormant LOD.
+        PropId growth = kNoProp, growth_ticks = kNoProp,
+               irrigation_credit = kNoProp;
     };
     NeedProps need_props() const;
     // Apply dt ticks of need/age drift to one entity; appends StateChanges
@@ -308,7 +402,7 @@ private:
     // the metabolize entity loop — create_entity + relations + ledger.
     void commit_drift_spawns(CausalEvent& ev, std::vector<SpawnSpec>& spawns);
     bool drift_needs(Entity& e, std::uint64_t dt, const NeedProps& np,
-                     CausalEvent& ev);
+                     CausalEvent& ev, std::uint64_t now);
     // Catch dormant participants up to the current tick (ledgered as a
     // "metabolize" event) so predictions see real needs, not stale ones.
     void flush_needs(const std::vector<EntityId>& ids);
@@ -379,13 +473,18 @@ private:
     // into erosion_level; at 1000 the glyph/concept payload is illegible.
     void language_drift(Entity& e, std::int64_t pending, std::uint64_t now,
                         CausalEvent& ev);
+    // Phase 12.2 economy drift inside metabolize: possessed items accrue
+    // possession_ticks; theft_flag counts down its exposure window and a
+    // still-armed grab is exposed when any OTHER minded agent sees the
+    // item (reputation hit, flag cleared); open debt_obligations past
+    // due_tick default (status=2, debtor reputation collapses).
+    void econ_drift(Entity& e, std::int64_t pending, std::uint64_t now,
+                    CausalEvent& ev);
     // Phase 12.1d lexicon codex: deterministic text export — per language,
     // every LexicalEntry rendered as raw phoneme/glyph strings (seeds ->
     // syllable stream via species acoustics) with the objective chronicle
     // of its concept and the community's deciphered_ratio (0..1000).
-    // Herd immunity: does `host` carry immune memory matching the antigen
-    // of the strain entity `strain_id`? Used by every transmission route.
-    bool host_immune_to(EntityId host, std::int64_t strain_id) const;
+
     // Queue an ActiveInfection SpawnSpec on `host` for `strain_id` —
     // deduped against infections already pending in `out` this pass.
     void queue_infection(std::vector<SpawnSpec>& out, EntityId host,
@@ -395,6 +494,41 @@ private:
     // batch-exact for any dt, so per-tick and dormant-tick paths agree.
     // clarity == 0 erases the entry (forgetting releases the RAM).
     void decay_minds(std::int64_t n);
+    // Phase 12.3: per-mind political cadence — defer_to recomputation,
+    // grievance drift, revolt. Accumulator-exact like decay_minds; prop
+    // consequences ride one ledgered CausalEvent per call.
+    void political_drift(std::int64_t n);
+    // Phase 12.5: per-mind mythogenesis accumulator — unexplained shocks
+    // crystallize into sacred beliefs + semantic_concept entities.
+    void myth_drift(std::int64_t n);
+    // Phase 12.4 architecture: per-entity structural drift inside
+    // metabolize — enclosure weathering (decay_accum Euclid), collapse
+    // into debris + occupant impact, orphan portal reaping. Also scans
+    // enclosure footprints for trespass/consent state each pass.
+    void arch_drift(Entity& e, std::int64_t pending, std::uint64_t now,
+                    CausalEvent& ev, std::vector<SpawnSpec>& out);
+    // Footfall compaction: linear per-tick fade over dirty cells only —
+    // exact under dt=1 xN vs dt=N because the decay has no memory.
+    void terrain_wear_decay(std::int64_t n);
+    // Emergent detonation: volatile materials (low `stability` + high
+    // `flammability`) primed by heat or a recent kinetic hit blast —
+    // radius/impulse/shrapnel all derived from material props, integer-only.
+    void detonation_drift(std::int64_t n);
+    // Soot decay over dirty pollution cells (same contract as wear fade).
+    void pollution_decay(std::int64_t n);
+    // ---- structural engineering / conduction (save v28) ------------------
+    // Per-tick dirty-set passes inside advance_ticks: refresh derived
+    // terrain fields for affected cells, then resolve cave-ins whose
+    // Chebyshev-3 support sum falls below overburden_load, and diffuse
+    // heat across conductive cells. Integer-only, event-driven — dt=1xN
+    // == dt=N because every sub-step is quantized to a tick.
+    void structural_drift(std::int64_t n);
+    void thermal_conduct_drift(std::int64_t n);
+    void conduct_surge_tick(Vec2 p, std::int64_t volts, std::uint32_t tick);
+    void mark_structural(Vec2 p, int radius_cells);
+    void mark_conductive(Vec2 p, int radius_cells);
+    void mark_structural_tick(Vec2 p, int radius_cells, std::uint32_t tick);
+    void mark_conductive_tick(Vec2 p, int radius_cells, std::uint32_t tick);
     // Causal parents of an interaction: caller-supplied + the last event that
     // touched each target / wielded tool (automatic provenance chain).
     std::vector<EventId> auto_parents(const InteractionContext& ctx) const;
@@ -402,9 +536,49 @@ private:
 
     std::map<std::string, std::unique_ptr<Rng>> rngs_;
     std::unordered_map<EntityId, std::size_t> index_;
+    // kind -> entity ids in CREATION order (same relative order as
+    // `entities`, dead included: callers filter alive exactly as their old
+    // full scans did). Keyed by the interned kind pointer.
+    std::unordered_map<const std::string*, std::vector<EntityId>> by_kind_;
     std::map<EntityId, EventId> touched_;
     std::vector<std::uint8_t> mat_need_flags_;        // LOD prefilter (lazy)               // entity -> last causal event that changed/created it   // id -> entities[] slot (lookup only)
     std::set<std::tuple<std::uint32_t, int, int>> gen_spawned_;
+    // Global cell coords (gx,gy packed) whose terrain.traffic_wear > 0 —
+    // rebuilt deterministically from terrain on load; only dirty cells pay
+    // the per-advance decay cost.
+    std::set<std::uint64_t> wear_cells_;
+    // Same dirty-cell contract for terrain.pollution (soot from fires,
+    // smelts and blasts; decays linearly, suppresses flora regrowth).
+    std::set<std::uint64_t> pollution_cells_;
+    // Structural engineering (save v28): per-cell support_strength /
+    // overburden_load / conductivity are DERIVED fields refreshed lazily —
+    // structural_dirty_ marks cells needing re-evaluation after dig,
+    // detonation or load-bearing entity change; conductive_dirty_ marks
+    // cells whose temperature must diffuse to conductive neighbours.
+    // value = tick the mark was made (historical sub-tick inside batched
+    // advance_ticks, so collapse/surge events stamp identically to dt=1xN).
+    std::map<std::uint64_t, std::uint32_t> structural_dirty_;
+    std::map<std::uint64_t, std::uint32_t> conductive_dirty_;
+    bool field_seeded_ = false;   // one-time entity scan seeds field_cells_
+    // Cells whose derived fields are currently non-zero — re-scanned every
+    // advance so entity death/move clears stale support/conductivity.
+    std::set<std::uint64_t> field_cells_;
+    // Enclosure coverage cache: cells with overburden_load=240. Rebuilt
+    // lazily when an enclosure spawns/moves/dies (cover_dirty_).
+    bool cover_dirty_ = true;
+    std::int64_t cover_sig_ = -1;   // alive-enclosure signature -> rebuild
+    std::set<std::uint64_t> cover_cells_;
+    void refresh_field_cells();
+    void rebuild_cover_cells();
+    void refresh_one_cell(int gx, int gy);
+    void eval_collapse_cell(int gx, int gy, std::uint64_t tick);
+    bool entity_structural_relevance(const Entity& e) const;
+    void note_entity_cells(const Entity& e, Vec2 from, Vec2 to);
 };
 
 }  // namespace simlab
+
+namespace simlab {
+// Deterministic spoken/written rendering of a language seed (display codec).
+std::string lang_render_word(std::uint32_t seed, std::int64_t syllables, std::uint64_t world_seed);
+}

@@ -38,8 +38,8 @@ constexpr std::int64_t kNutToEnergy = 25;      // milliJ per permille
 constexpr std::int64_t kDefaultMaxEnergy = 500000;
 
 PropId prop_id(const World& w, const char* name) {
-    const PropertyDef* d = w.props.find_name(name);
-    return d ? d->id : kNoProp;
+    static thread_local LitPidCache c_;
+    return c_.get(w.props, name);
 }
 
 bool prop_bool(const World& w, const Entity& e, PropId p) {
@@ -86,6 +86,7 @@ static PredictionResult predict_consume(const World& w,
     const PropId toxicity = prop_id(w, "toxicity");
     const PropId fruit_material = prop_id(w, "fruit_material");
     const PropId fruit_count = prop_id(w, "fruit_count");
+    const PropId consciousness = prop_id(w, "consciousness");
     (void)fatigue;
     if (hunger == kNoProp && thirst == kNoProp) {
         r.failure = "actor has no hunger/thirst need to satisfy";
@@ -111,6 +112,7 @@ static PredictionResult predict_consume(const World& w,
     std::int64_t mass_gain = 0;     // solid matter awaiting the gut (10.3)
     std::int64_t fluid_gain = 0;    // liquid awaiting the kidneys (10.3)
     std::int64_t toxin_gain = 0;    // Phase 11.2: blighted meals poison
+    std::int64_t toxin_relief = 0;  // spec 1.2: antidote draughts scrub blood
     std::int64_t energy_penalty = 0;// the gut and the calories both suffer
 
     for (EntityId tid : ctx.targets) {
@@ -121,6 +123,16 @@ static PredictionResult predict_consume(const World& w,
         // `nutrition`/`hydration` still counts World-Truth-wise. A carcass is
         // stripped as it is eaten so it cannot feed twice — see below.
         if (contained != kNoProp && prop_bool(w, *t, contained)) continue;
+        // an awake animal (consciousness >= 300, no stock to nibble) cannot
+        // be swallowed whole while it lives — it must be subdued first
+        // (struck/bled until unconscious or dead). Physics, not a taboo.
+        if ((w.ruleset & World::kRulePrimordial) && t->alive && consciousness != kNoProp &&
+            w.prop_int(*t, consciousness, 0) >= 300 &&
+            !(quantity != kNoProp && w.prop_of(*t, quantity)) &&
+            !(fruit_count != kNoProp && w.prop_of(*t, fruit_count))) {
+            r.notes.push_back("target " + std::to_string(tid) + " is awake and resists");
+            continue;
+        }
         if (!in_reach(w, *actor, *t, reach)) {
             r.notes.push_back("target " + std::to_string(tid) + " out of reach");
             continue;
@@ -154,7 +166,9 @@ static PredictionResult predict_consume(const World& w,
         const std::int64_t nut = food_prop(nutrition);
         const std::int64_t hyd = food_prop(hydration);
         const std::int64_t tox = food_prop(toxicity);
-        if (nut <= 0 && hyd <= 0) {
+        // spec 1.2: a strongly negative-toxicity substance is a purifying
+        // draught — edible even with no nutrition/hydration.
+        if (nut <= 0 && hyd <= 0 && tox >= -40) {
             r.notes.push_back("target " + std::to_string(tid) + " not edible/drinkable");
             continue;
         }
@@ -217,6 +231,9 @@ static PredictionResult predict_consume(const World& w,
         // so a bad meal still fills the belly while it kills. This is the
         // data hook that lets a witnessed death teach a material taboo.
         if (tox > 0) harm += tox * units;
+        // spec 1.2 metabolic neutralization: strongly negative toxicity
+        // (< -40) is an antidote — it scrubs toxin_load, not integrity.
+        if (tox < -40) toxin_relief += -tox * units * 2;
         // Phase 11.2 blight: raw fruit from a spore-infected plant is a
         // gut poison — toxin_load rises and calorie gain is blunted. A
         // cooked_state >= 500 plant is preserved: the same heat/chemical
@@ -287,12 +304,13 @@ static PredictionResult predict_consume(const World& w,
         const std::int64_t ib = w.prop_int(*actor, integrity, 0);
         set_change(r, ctx.actor, integrity, ib, std::max<std::int64_t>(0, ib - harm));
     }
-    if (toxin_gain > 0) {
+    if (toxin_gain > 0 || toxin_relief > 0) {
         const PropId tl_p = prop_id(w, "toxin_load");
         if (tl_p != kNoProp && w.prop_of(*actor, tl_p)) {
             const std::int64_t tb = w.prop_int(*actor, tl_p, 0);
             set_change(r, ctx.actor, tl_p, tb,
-                       std::min<std::int64_t>(1000, tb + toxin_gain));
+                       std::clamp<std::int64_t>(tb + toxin_gain - toxin_relief,
+                                                0, 1000));
         }
     }
     if (energy_penalty > 0)
@@ -350,8 +368,54 @@ static PredictionResult predict_rest(const World& w,
         : kDefaultRestRecovery);
     const std::int64_t ticks = ctx.parameters.ticks > 0 ? ctx.parameters.ticks : 1;
     const std::int64_t cur = w.prop_int(*actor, fatigue, 0);
-    const std::int64_t relief = rec * ticks;
+    // conditioning: a trained body recovers up to +50% faster at
+    // endurance 1000 (rec * (1000 + endurance/2) / 1000).
+    const PropId en_p = prop_id(w, "endurance");
+    const std::int64_t en = en_p != kNoProp
+        ? std::min<std::int64_t>(1000, w.prop_int(*actor, en_p, 0)) : 0;
+    const std::int64_t relief =
+        rec * ticks * (1000 + en / 2) / 1000;
     set_change(r, ctx.actor, fatigue, cur, std::max<std::int64_t>(0, cur - relief));
+    // supercompensation: accumulated `exertion` strain converts into
+    // `endurance` — but only while rested AND fed (hunger/thirst < 700);
+    // an unfed body rebuilds at a quarter rate. Gain scales with the
+    // heritable `plasticity` locus; the sub-permille remainder rides in
+    // `endurance_credit` so small bouts still accumulate exactly.
+    {
+        const PropId ex_p = prop_id(w, "exertion"),
+                   cr_p = prop_id(w, "endurance_credit"),
+                   pl_p = prop_id(w, "plasticity"),
+                   hu_p = prop_id(w, "hunger"), th_p = prop_id(w, "thirst");
+        const std::int64_t ex = ex_p != kNoProp ? w.prop_int(*actor, ex_p, 0) : 0;
+        if (en_p != kNoProp && w.prop_of(*actor, en_p) && ex > 0) {
+            const bool has_hu = hu_p != kNoProp && w.prop_of(*actor, hu_p);
+            const bool has_th = th_p != kNoProp && w.prop_of(*actor, th_p);
+            const bool fed = (!has_hu || w.prop_int(*actor, hu_p, 0) < 700) &&
+                             (!has_th || w.prop_int(*actor, th_p, 0) < 700);
+            const std::int64_t plas = pl_p != kNoProp
+                ? std::clamp<std::int64_t>(w.prop_int(*actor, pl_p, 1000), 0, 3000)
+                : 1000;
+            std::int64_t gain_mp = ex * plas / 10000;    // milli-permille
+            if (!fed) gain_mp /= 4;
+            const std::int64_t cr0 = cr_p != kNoProp
+                ? w.prop_int(*actor, cr_p, 0) : 0;
+            const std::int64_t en0 = w.prop_int(*actor, en_p, 0);
+            const std::int64_t head = 1000 - en0;
+            const std::int64_t total = cr0 + gain_mp;   // >= 0 always
+            // permille past the 1000 cap is discarded (a bout is absorbed,
+            // it cannot be banked); only the sub-permille remainder rides on.
+            const std::int64_t add = std::min(head, total / 1000);
+            const std::int64_t en1 = en0 + add;
+            const std::int64_t cr1 = total % 1000;      // sub-permille rides on
+            if (en1 != en0) set_change(r, ctx.actor, en_p, en0, en1);
+            if (cr_p != kNoProp && cr1 != cr0)
+                set_change(r, ctx.actor, cr_p, cr0, cr1);
+            if (ex_p != kNoProp)
+                set_change(r, ctx.actor, ex_p, ex, 0);   // bout absorbed
+            r.notes.push_back("condition +" + std::to_string(add) +
+                              (fed ? "" : " (unfed)"));
+        }
+    }
     r.possible = true;
     r.ticks = ticks;
     std::ostringstream n;
@@ -384,10 +448,8 @@ static PredictionResult predict_evacuate(const World& w,
         if (rel.b == ctx.actor && rel.a == part_id) { attached = true; break; }
     if (!attached) { r.failure = "organ is not part of the actor"; return r; }
 
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = w.props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, w.props);
     const PropId lc = pid("lumen_capacity"), cl = pid("contents_load"),
                ca = pid("contents_accum"), cv = pid("content_viscosity"),
                ct = pid("contractility"), em = pid("evacuate_material"),
@@ -410,7 +472,7 @@ static PredictionResult predict_evacuate(const World& w,
     const bool painful = !obstructed &&
         ((visc >= contract - 200 && visc <= contract) || pinf > 200);
 
-    if (!lawutil::charge_energy(*actor, energy, 300, r)) {
+    if (!lawutil::charge_effort(w, *actor, energy, 300, r)) {
         r.possible = false; r.changes.clear(); r.spawns.clear(); r.notes.clear();
         return r;
     }
@@ -526,10 +588,8 @@ PredictionResult TreatModel::predict(const World& w,
     }
     if (!med || !med->alive) { r.failure = "no dressing material"; return r; }
 
-    auto pid = [&](const char* n) {
-        const PropertyDef* d = w.props.find_name(n);
-        return d ? d->id : kNoProp;
-    };
+    static thread_local SeqPidCache pid_c_;
+    SeqPid pid(pid_c_, w.props);
     const PropId role_p = pid("part_role"), sev_p = pid("severed"),
                  br_p = pid("bleed_rate"), inf_p = pid("infection_level"),
                  nec_p = pid("necrotic"), band_p = pid("bandaged_integrity"),
@@ -644,7 +704,7 @@ PredictionResult TreatModel::predict(const World& w,
     setp(worst, integ_p, p_integ, n_integ);
     if (med_wear > 0 && med_id != patient_id)
         setp(med_id, integ_p, mat_integ, std::max<std::int64_t>(1, mat_integ - med_wear));
-    if (!lawutil::charge_energy(*actor, energy_p, 500, r)) {
+    if (!lawutil::charge_effort(w, *actor, energy_p, 500, r)) {
         r.possible = false; r.changes.clear(); r.notes.clear();
         return r;
     }

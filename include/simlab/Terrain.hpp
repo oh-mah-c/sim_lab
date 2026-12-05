@@ -28,6 +28,13 @@ struct TerrainGrid {
     std::vector<std::int32_t> wind_x;       // permille-ish wind vector (-1024..1024)
     std::vector<std::int32_t> wind_y;
     std::vector<std::int32_t> water_table;  // metres below surface to groundwater
+    std::vector<std::int32_t> traffic_wear; // 0..1000 — footfall compaction (trails)
+    std::vector<std::int32_t> pollution;    // 0..1000 — soot/filth; suppresses flora regrowth
+    // Structural/conduction fields (save v28), derived from entities resting
+    // on the cell — refreshed lazily over dirty cells only:
+    std::vector<std::int32_t> support_strength;  // 0..1000 load-bearing capacity
+    std::vector<std::int32_t> overburden_load;   // 0..1000 roof stress (240 = covered)
+    std::vector<std::int32_t> conductivity;      // 0..1000 max material conductivity >200
 
     bool empty() const { return w == 0 || h == 0; }
     // Position -> global cell (floor division, safe for negative coords).
@@ -60,6 +67,35 @@ struct TerrainGrid {
     std::int32_t veg_at(Vec2 p) const { return vegetation[index(p)]; }
     std::int32_t slope_at(Vec2 p) const { return slope[index(p)]; }
     std::int32_t water_table_at(Vec2 p) const { return water_table[index(p)]; }
+    std::int32_t wear_at(Vec2 p) const {
+        return traffic_wear.empty() ? 0 : traffic_wear[index(p)];
+    }
+    std::int32_t pollution_at(Vec2 p) const {
+        return pollution.empty() ? 0 : pollution[index(p)];
+    }
+    void add_pollution(Vec2 p, std::int32_t delta) {
+        if (pollution.empty() || !contains(p)) return;
+        std::int32_t& v = pollution[index(p)];
+        v = static_cast<std::int32_t>(
+            std::min<std::int64_t>(1000, std::max<std::int64_t>(0,
+                static_cast<std::int64_t>(v) + delta)));
+    }
+    void add_wear(Vec2 p, std::int32_t delta) {
+        if (traffic_wear.empty() || !contains(p)) return;
+        std::int32_t& w = traffic_wear[index(p)];
+        w = static_cast<std::int32_t>(
+            std::min<std::int64_t>(1000, std::max<std::int64_t>(0,
+                static_cast<std::int64_t>(w) + delta)));
+    }
+    // Local moisture pulse (rain/succulence): same direct-field convention
+    // as add_wear — deterministic, already covered by state_hash/save.
+    void add_moisture(Vec2 p, std::int32_t delta) {
+        if (moisture.empty() || !contains(p)) return;
+        std::int32_t& m = moisture[index(p)];
+        m = static_cast<std::int32_t>(
+            std::min<std::int64_t>(1000, std::max<std::int64_t>(0,
+                static_cast<std::int64_t>(m) + delta)));
+    }
     bool near_water(Vec2 p, int radius_cells = 1) const;
 };
 
