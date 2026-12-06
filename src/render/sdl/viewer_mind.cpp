@@ -1,4 +1,7 @@
 #include "viewer.hpp"
+#ifdef __ANDROID__
+#include <SDL3/SDL_system.h>
+#endif
 
 namespace simlab_viewer {
 
@@ -13,6 +16,33 @@ namespace simlab_viewer {
         else hc.model_path = llm_resolve(hc.model_path);
         if (const char* l = std::getenv("SIMLAB_LLM_LIB")) hc.lib_dir = l;
         else hc.lib_dir = llm_resolve(hc.lib_dir);
+#ifdef __ANDROID__
+        // The GGUF lives in internal/external storage models/ (pushed via
+        // adb or extracted from assets); libllama.so is a DT_NEEDED of
+        // libmain, so the bare-soname dlopen fallback finds it.
+        if (!std::getenv("SIMLAB_LLM_MODEL")) {
+            // Any GGUF in models/ works — pick the first sorted entry so the
+            // bundled/adb-pushed model name does not have to match code.
+            const char* roots[] = { SDL_GetAndroidInternalStoragePath(),
+                                    SDL_GetAndroidExternalStoragePath() };
+            for (const char* r : roots) {
+                if (!r) continue;
+                const std::filesystem::path dir =
+                    std::filesystem::path(r) / "models";
+                std::error_code ec;
+                if (!std::filesystem::is_directory(dir, ec)) continue;
+                std::vector<std::string> cands;
+                for (const auto& de : std::filesystem::directory_iterator(dir, ec))
+                    if (de.path().extension() == ".gguf")
+                        cands.push_back(de.path().string());
+                if (!cands.empty()) {
+                    hc.model_path = *std::min_element(cands.begin(), cands.end());
+                    break;
+                }
+            }
+        }
+        if (!std::getenv("SIMLAB_LLM_LIB")) hc.lib_dir.clear();
+#endif
         llm_starter = std::thread([this, hc] { llm_host.start(hc); });
     }
 

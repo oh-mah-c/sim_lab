@@ -27,6 +27,7 @@ namespace {
 struct LlamaApi {
     void* h = nullptr;
     bool ok = false;
+    std::vector<void*> preloads;   // ggml/gomp deps, kept mapped for libllama
 
     decltype(&llama_backend_init) backend_init = nullptr;
     decltype(&llama_backend_free) backend_free = nullptr;
@@ -68,6 +69,21 @@ struct LlamaApi {
     }
 
     bool load(const std::string& dir) {
+        for (void* d : preloads) dlclose(d);
+        preloads.clear();
+        // libllama's RUNPATH may be stale (copied build tree): pre-load its
+        // ggml/gomp deps from the same dir so soname resolution succeeds.
+        if (!dir.empty()) {
+            static const char* kDeps[] = {
+                "libgomp.so.1", "libggml-base.so.1", "libggml-cpu.so.1",
+                "libggml.so.1",
+            };
+            for (const char* n : kDeps) {
+                std::string dp = dir + "/" + n;
+                if (void* d = dlopen(dp.c_str(), RTLD_NOW | RTLD_LOCAL))
+                    preloads.push_back(d);
+            }
+        }
         static const char* kNames[] = {
             "libllama.so", "libllama.so.1", "libllama.so.0",
         };
@@ -120,7 +136,10 @@ struct LlamaApi {
         if (!ok) { dlclose(h); h = nullptr; }
         return ok;
     }
-    ~LlamaApi() { if (h) dlclose(h); }
+    ~LlamaApi() {
+        if (h) dlclose(h);
+        for (void* d : preloads) dlclose(d);
+    }
 };
 
 struct Job { std::uint64_t key; std::string sys; std::string user;
@@ -143,7 +162,7 @@ struct NarrativeHost::Impl {
     std::deque<Job> queue;
     std::unordered_map<std::uint64_t, std::string> done;
     bool stopping = false;
-    std::jthread worker;
+    std::thread worker;
     std::atomic<bool> ready{false};
     bool backend_up = false;
 
@@ -306,7 +325,7 @@ bool NarrativeHost::start(const Config& cfg) {
     stop();
     impl_->cfg = cfg;
     if (!impl_->init()) return false;
-    impl_->worker = std::jthread([this] { impl_->run(); });
+    impl_->worker = std::thread([this] { impl_->run(); });
     return true;
 }
 

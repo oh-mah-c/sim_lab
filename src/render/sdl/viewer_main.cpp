@@ -3,6 +3,9 @@
 // and viewer_{core,planet,entities,hud,tools,mind}.cpp.
 
 #include "viewer.hpp"
+#ifdef __ANDROID__
+#include <SDL3/SDL_system.h>
+#endif
 
 using namespace simlab_viewer;
 
@@ -20,6 +23,14 @@ int main(int argc, char** argv) {
         else if (a == "--shot" && i + 1 < argc) shot = argv[++i];
         else if (a == "--live") live = true;
     }
+#ifdef __ANDROID__
+    // Android: no CWD — the Java activity extracts assets/data/ into the
+    // app's internal storage; point the content loader there.
+    if (data == "data") {
+        if (const char* sp = SDL_GetAndroidInternalStoragePath())
+            data = std::string(sp) + "/data";
+    }
+#endif
     if (selftest > 0 && !std::getenv("SDL_VIDEO_DRIVER")) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     // Renderer selection: hardware-accelerated by default (SDL picks
     // Vulkan/D3D11/GL/GLES as available). Software only when headless
@@ -328,3 +339,9 @@ int main(int argc, char** argv) {
     SDL_Quit();
     return 0;
 }
+
+#ifdef __ANDROID__
+// SDLActivity dlsym()s "SDL_main" inside libmain.so and runs it via
+// SDL_RunApp — this shim gives it C linkage.
+extern "C" int SDL_main(int argc, char** argv) { return main(argc, argv); }
+#endif

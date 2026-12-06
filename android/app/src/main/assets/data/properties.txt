@@ -1,0 +1,578 @@
+# Sunnyworld property registry — declarative definitions.
+# Format: name TYPE unit [range LO HI] [domain=TAG]
+#   TYPE: integer | fixed | boolean | text | ref
+#   range applies to integer/fixed raw payloads only.
+# Values stored on materials/entities are raw payloads of this type.
+
+# ---- physical domain ---------------------------------------------------------
+hardness        integer  mohs        range 0 1000   domain=physical
+brittleness     integer  permille     range 0 1000   domain=physical
+mass            integer  grams       range 0 100000000 domain=physical
+density         fixed    kg/m3       range 0 10000000 domain=physical
+integrity       integer  permille     range 0 1000   domain=physical
+flammability    integer  permille     range 0 1000   domain=physical
+thermal_mass    integer  J/K         range 0 1000000 domain=physical
+conductivity    integer  W/mK        range 0 10000   domain=physical
+
+# ---- biological domain -------------------------------------------------------
+fertility       integer  permille     range 0 1000   domain=biological
+metabolism      integer  kcal/day     range 0 100000 domain=biological
+sight_range     integer  m           range 0 100000  domain=biological
+speed           integer  m/s*1000     range 0 100000  domain=biological
+age             integer  ticks       range 0 1000000000 domain=biological
+adult_age       integer  ticks       range 0 1000000 domain=biological
+mutation_rate   integer  permille     range 0 1000   domain=biological
+repro_cooldown  integer  ticks       range 0 1000000 domain=biological   # min ticks between births (default 200)
+last_reproduce  integer  ticks       range 0 1000000000 domain=biological # clock tick of last birth (internal timer)
+scarcity_survived integer milli-ticks range 0 1000000000 domain=biological # cumulative ticks endured at hunger>=950 (GenePool tie-break)
+brain_hunger_accum  integer milli-permille range 0 1000000 domain=need # sub-unit brain metabolic hunger remainder (Euclid LOD, internal)
+max_energy      integer  milliJ      range 0 1000000000 domain=physical   # energy storage ceiling (default 500000)
+max_quantity    integer  units       range 0 100000000 domain=physical   # flora regrowth ceiling
+regrow_rate     integer  milli-units/tick range 0 1000000 domain=physical # flora regrowth speed at ideal conditions
+regrow_credit   integer  milli-units  range -1000000000 1000000000 domain=physical # signed sub-unit stock accumulator (internal)
+fruit_material  text     material_name domain=observable   # material name this flora bears ("" = none) — two-layer food: body vs fruit
+fruit_count     integer  units       range 0 1000000    domain=observable   # fruit currently on the branch
+max_fruit       integer  units       range 0 1000000    domain=biological
+fruit_regrow_rate integer milli-units/tick range 0 1000000 domain=biological # new fruit per tick (milli-units)
+fruit_spoil_rate  integer milli-units/tick range 0 1000000 domain=biological # fruit rots off branch per tick (milli-units)
+fruit_credit    integer  milli-units  range -1000000000 1000000000 domain=physical # signed fruit accumulator (internal)
+decay_rate      integer  permille/tick range 0 1000 domain=physical     # integrity rot speed (material fallback; 0 = never spoils)
+decay_credit    integer  milli-integrity range 0 1000000000 domain=physical # sub-point decay accumulator (internal)
+toxicity        integer  permille     range -1000 1000 domain=physical    # integrity-scale damage per unit consumed; NEGATIVE = purifying/antidote (0 = safe)
+fruit_decay_rate integer  milli-units/tick range 0 1000000 domain=physical # fruit rot on the branch: drains quantity only, never kills the plant (0 = fruit never spoils)
+stability        integer  permille     range 0 1000   domain=physical     # resistance to runaway reaction: low + high flammability = detonates when primed (1000 default = inert)
+last_impact_tick integer  ticks        range 0 1000000000 domain=physical  # last kinetic hit (detonation primer; internal)
+
+# ---- resource / deposit domain ----------------------------------------------
+reserve          integer  units       range 0 100000000 domain=physical
+deposit_remaining integer units      range 0 100000000 domain=physical
+quantity         integer  units       range 0 100000000 domain=physical
+exposed          boolean  -          domain=observable
+surface_color    integer  enum        range 0 15  domain=observable   # visible stain/colour class of an outcrop
+surface_trace    integer  permille    range 0 1000 domain=observable uncertainty=300  # strength of visible trace minerals
+yield_rate       integer  permille    range 0 1000     domain=physical
+min_force        integer  milliJ      range 0 1000000000 domain=physical
+dig_resistance   integer  permille    range 0 1000     domain=physical
+formation_chance integer  permille    range 0 1000     domain=physical
+lithology         integer  class       range 0 3       domain=geological
+soil_texture      integer  class       range 0 3       domain=geological   # 1=sand 2=loam 3=clay
+temperature       integer  deciC     range -5000 20000 domain=physical
+energy            integer  milliJ      range 0 1000000000 domain=physical
+reach             integer  map_units   range 0 100000  domain=physical
+length            integer  map_units   range 0 100000  domain=physical
+edge              integer  permille     range 0 1000   domain=physical
+thrust_range      integer  map_units   range 0 100000  domain=physical
+made_of           text     provenance   domain=physical
+contained         boolean  -          domain=physical
+geom_type         integer  enum        range 0 3      domain=physical
+geom_orient       integer  turn_permille range 0 999   domain=physical
+geom_len          integer  map_units   range 0 1000000 domain=physical
+geom_wid          integer  map_units   range 0 1000000 domain=physical
+geom_thk          integer  map_units   range 0 1000000 domain=physical
+residue           text     material_name domain=physical   # what remains when it burns away (material name)
+residue_share     integer  permille     range 0 1000 domain=physical   # share of its mass that remains as residue
+tensile           integer  permille     range 0 1000   domain=physical
+joint_type        text     enum        domain=physical
+
+# ---- informational domain ----------------------------------------------------
+opacity         integer  permille     range 0 1000   domain=informational
+
+# ---- need / physiology domain ------------------------------------------------
+# Agent body-state: hunger/thirst/fatigue are private (domain=need — never
+# observable to other entities). nutrition/hydration/rest_recovery are
+# material traits consumed by the physiology laws — World Truth data.
+hunger         integer  permille     range 0 1000   domain=need
+thirst         integer  permille     range 0 1000   domain=need
+fatigue        integer  permille     range 0 1000   domain=need
+nutrition      integer  permille     range 0 1000   domain=biological
+hydration      integer  permille     range 0 1000   domain=biological
+rest_recovery  integer  permille     range 0 1000   domain=biological
+
+# ---- social / informational domain (Phase 8) ---------------------------------
+inscription      text     record       domain=informational   # carved knowledge payload
+collective       boolean  -           domain=social           # entity is a group/institution
+communicate_range integer  m          range 0 100000 domain=social
+taboo_harm       boolean  -           domain=social           # member-caused harm is a rule violation
+ration_share     integer  permille     range 0 1000   domain=social           # collective tithe on member harvests
+
+# ---- ecology domain: seed bank & edge influx --------------------------------
+# Rotting flora leaves propagules; dormant_seed entities germinate where the
+# local habitat (terrain moisture/temperature) suits their species; influx
+# zones (data/influx.txt) seed migration at the world edge. All bookkeeping
+# is internal — never observable to agents.
+death_drops        text    manifest      domain=physical   # "material=count,..." spawned where entity dies
+death_drops_done   integer flag          range 0 1        domain=physical   # drops already spawned (internal)
+sprout_target      text    species_name  domain=physical   # dormant_seed: kind/species it becomes
+sprout_material    text    material_name domain=physical   # fallback material if target isn't a species
+sprout_since       integer ticks        range 0 1000000000 domain=physical  # germination credit start (internal)
+sprout_rate        integer permille/tick range 0 1000     domain=physical   # germination speed (material default)
+sprout_moisture_min integer permille    range 0 1000      domain=physical   # min local moisture to germinate
+sprout_temp_min    integer deciC      range -1000 2000  domain=physical   # germination temperature band
+sprout_temp_max    integer deciC      range -1000 2000  domain=physical
+
+# ---- cognitive domain: Ebbinghaus memory params (Nhịp 1) ----------------------
+# Per-mind neural tuning, read via mind_params() with these spec defaults
+# when absent. Species/material defaults live on the entity; `gene mind_*`
+# loci let heredity nudge them per individual. domain=cognitive is private —
+# one agent's neural hardware is not observable to others.
+mind_base_clarity          integer permille     range 0 1000    domain=cognitive
+mind_max_clarity           integer units        range 0 1000    domain=cognitive
+mind_base_stability        integer milli-ticks  range 0 100000 domain=cognitive
+mind_max_stability         integer milli-ticks  range 0 100000 domain=cognitive
+mind_decay_rate            integer milli/tick   range 0 100000 domain=cognitive
+mind_imprint_threshold     integer permille     range 0 1000    domain=cognitive
+mind_imprint_base_stability integer milli-ticks range 0 100000 domain=cognitive
+mind_amygdala_multiplier   integer x1000        range 0 1000    domain=cognitive
+mind_rehearsal_stability_bonus integer milli-ticks range 0 100000 domain=cognitive
+mind_detail_blur_threshold integer clarity     range 0 1000    domain=cognitive
+mind_sleep_prune_threshold integer clarity     range 0 1000    domain=cognitive
+mind_rehearsal_interval    integer ticks       range 0 100000 domain=cognitive
+
+# ---- cognitive domain: 4 neural axes & psychopathology emergence (Nhịp 2-3) --
+# The four heritable axes (default 1000 = neutral, range 0..3000) plus
+# epigenetic-shock thresholds. NO disease flags exist anywhere: every
+# "disorder" is a phase-shift of these axes produced by trauma or genes.
+mind_threat_gain          integer permille     range 0 3000    domain=cognitive  # amplifies negative charge & panic
+mind_reward_gain          integer permille     range 0 3000    domain=cognitive  # amplifies positive charge & goal drive
+mind_pattern_coupling     integer permille     range 0 3000    domain=cognitive  # spurious cause-effect binding
+mind_empathy_coupling     integer permille     range 0 3000    domain=cognitive  # mirrors kin pain/death into self
+mind_low_light_bias       integer permille     range 0 3000    domain=cognitive  # sensory locus: dim-light wariness
+mind_isolation_bias       integer permille     range 0 3000    domain=cognitive  # sensory locus: solitude sensitivity
+mind_executive_override_threshold integer permille range 0 1000 domain=cognitive  # panic/rage above -> reflex hijack
+mind_emotion_decay        integer permille/tick range 0 1000  domain=cognitive  # panic/rage/grief fade rate
+mind_trauma_charge        integer permille     range 0 1000    domain=cognitive  # |charge| that counts as shock
+mind_inherit_charge       integer permille     range 0 1000    domain=cognitive  # |charge| required for epigenetic mark
+mind_inherit_stability    integer milli-ticks  range 0 100000 domain=cognitive  # stability required to transmit
+mind_mark_clarity         integer clarity      range 0 1000    domain=cognitive  # born-mark initial clarity
+mind_mark_stability       integer milli-ticks  range 0 100000 domain=cognitive  # born-mark initial stability
+mind_mark_charge_permille integer permille     range 0 1000    domain=cognitive  # inherited charge = parent * this /1000
+mind_flashback_charge     integer permille     range 0 1000    domain=cognitive  # |charge| trauma that can flash back
+mind_flashback_stability  integer milli-ticks  range 0 100000 domain=cognitive  # stability floor for flashback
+mind_paranoia_coupling    integer permille     range 0 3000    domain=cognitive  # pattern_coupling needed for false memories
+mind_paranoia_panic       integer permille     range 0 1000    domain=cognitive  # panic floor for false memories
+mind_paranoia_charge      integer permille     range 0 1000    domain=cognitive  # |charge| written onto innocent bystanders
+
+# ---- cognitive domain: heritable processing aptitudes (Nhịp 4) ------------
+# Four continuous axes — NO talent labels exist. A "strategist", an
+# "inventor", an "artisan" or a "leader" is just where the genome lands on
+# these numbers; selection, not a table, produces the phenotype.
+mind_plan_horizon        integer steps        range 1 6      domain=cognitive  # lookahead depth & branch budget in plan_multi
+mind_abstraction_gain    integer permille     range 200 2500 domain=cognitive  # generalization across shared physical traits
+mind_motor_precision     integer permille     range 200 2500 domain=cognitive  # craft/extract fidelity, skill consolidation
+mind_theory_of_mind      integer permille     range 0 2500   domain=cognitive  # infer conspecific state from observed motion
+mind_brain_metabolic_cost integer milliJ/tick range 0 1000  domain=cognitive  # energy price per unit of cognitive surplus
+mind_brain_accum        integer milliJ*permille range 0 100000000 domain=cognitive  # sub-unit metabolic remainder (Euclid LOD)
+
+# ---- social bonding domain: pair-bond, jealousy, parental imprint (4.5) --
+mind_pair_bond_gain     integer permille     range 0 2500   domain=cognitive  # strength of positive engrams from proximity/reproduction
+mind_jealousy_gain      integer permille     range 0 2500   domain=cognitive  # rage when a bonded partner reproduces/intimates with a rival
+mind_parental_drive     integer permille     range 0 2500   domain=cognitive  # imprint strength on offspring at birth
+
+# ---- primitive social psychology domain (Nhịp 5) --------------------------
+mind_conformity_gain      integer permille     range 0 2500   domain=cognitive  # herd-pressure: bonus for joining >=3 familiar actors' shared action
+mind_xenophobia_bias      integer permille     range 0 2500   domain=cognitive  # stranger wariness on first sight of a conspecific
+mind_ego_defense_gain     integer permille     range 0 2500   domain=cognitive  # scapegoating/sublimation when grief or rage has no clear target
+
+# ---- anatomy domain: layered body, circulation, pain (Phase 10) ------------
+blood_volume      integer permille     range 0 1000   domain=physical   # circulating blood; 0 = hypovolemic death
+blood_accum       integer milli-units  range 0 1000000 domain=physical  # Euclid remainder for blood drift (internal)
+pain_level        integer permille     range 0 1000   domain=physical   # somatic pain; feeds NeuroState panic/rage
+consciousness     integer permille     range 0 1000   domain=physical   # 1000 awake; <300 unconscious; 0 clinical death
+body_slot         text     slot        domain=physical   # anatomical position key (head/torso/arm_l/leg_r/...)
+part_role         text     role        domain=physical   # function key (eye/heart/lung/arm/leg/brain/...)
+vital_organ       integer permille     range 0 1000   domain=physical   # 1000 = destroying it kills the body
+bleed_rate        integer permille     range 0 1000   domain=physical   # blood lost per 1000 ticks while attached
+fracture_level    integer permille     range 0 1000   domain=physical   # bone/tissue structural damage
+severed           integer flag         range 0 1      domain=physical   # part detached from its body
+part_size         integer permille     range 0 1000   domain=physical   # hit-weight of the part within its parent
+bleed_accum       integer milli-units  range 0 1000000 domain=physical  # Euclid remainder for clotting (internal)
+odor              integer permille     range 0 1000   domain=observable # scent intensity — carrion/blood draws predators; corpse stench disgusts
+# ---- primitive medicine domain (Phase 10.2) ---------------------------------
+absorbency         integer permille     range 0 1000   domain=observable # dressing quality: soaks blood, mechanical cover
+antiseptic         integer permille     range 0 1000   domain=observable # natural antimicrobial potency of a material
+contamination      integer permille     range 0 1000   domain=observable # filth/pathogen load a material carries
+infection_level    integer permille     range 0 1000   domain=physical   # tissue infection; >=800 necrosis, 1000 sepsis
+infection_accum    integer milli-units  range 0 1000000 domain=physical  # Euclid remainder for infection drift (internal)
+necrotic           integer flag         range 0 1      domain=physical   # irreversible tissue death
+bandaged_integrity integer permille     range 0 1000   domain=physical   # mechanical dressing strength currently covering a wound
+# ---- digestion, lumen mechanics & organ coupling (Phase 10.3) ---------------
+undigested_mass     integer units        range 0 10000000 domain=physical  # solid matter awaiting passage
+undigested_fluid    integer units        range 0 10000000 domain=physical  # fluid awaiting excretion
+ruptured            integer flag         range 0 1       domain=physical  # hollow organ burst open
+lumen_capacity      integer permille     range 0 3000    domain=physical  # hollow-organ volume; 0/absent = solid part
+contents_load       integer units        range 0 1500    domain=physical  # matter pooled inside the lumen
+contents_accum      integer milli-units  range 0 1000000 domain=physical  # Euclid remainder for fill (internal)
+content_viscosity   integer permille     range 0 1000    domain=physical  # internal consistency of the contents
+viscosity_accum     integer milli-units  range -1000000 1000000 domain=physical # hardness drift remainder (internal)
+contractility       integer permille     range 0 1000    domain=physical  # max expulsive force of the organ wall
+evacuate_material   text     material    domain=physical  # material shed on evacuate (feces/urine/...)
+upstream_organ_slot text     slot        domain=physical  # body_slot suffering backpressure when distended
+organ_stress_accum  integer milli-units  range 0 100000000 domain=physical # backpressure wear remainder (internal)
+filtration_rate     integer permille     range 0 1000    domain=physical  # toxin clearance per 1000 ticks at full integrity
+toxin_load          integer permille     range 0 1000    domain=physical  # metabolic toxin in blood; 1000 = toxemia
+toxin_accum         integer milli-units  range -1000000 1000000 domain=physical # generation-filtration remainder (internal)
+viscosity           integer permille     range 0 1000    domain=physical  # material internal consistency (waste)
+nutrient            integer permille     range 0 1000    domain=physical  # soil-amendment value a decaying material leaves
+moisture            integer permille     range 0 1000    domain=physical  # water content of a material/waste
+# ---- thermoregulation, immunity, neoplasm & pathogens (Phase 10.4) ----------
+# Species-relative thresholds: every delta is declared per species — no
+# fixed temperature ever appears in code.
+normal_body_temp   integer  deciC       range 0 600      domain=biological # species physiological set-point
+thermoreg_gain     integer  permille    range 0 1000    domain=biological # endogenous heat capacity; low = poikilotherm
+hypothermia_delta  integer  deciC       range 0 100     domain=biological # |dT| below normal that counts as hypothermia
+fever_delta_max    integer  deciC       range 0 100     domain=biological # max defensive-fever elevation above normal
+hyperpyrexia_delta integer  deciC       range 0 100     domain=biological # |dT| above normal that damages vital_neural parts
+body_temp          integer  deciC       range 0 600     domain=observable # current core temperature — a visible sign
+temp_accum          integer  milli-units range 0 1000000 domain=biological # Euclid remainder for thermal drift (internal)
+immune_power       integer  permille    range 0 2000    domain=biological # effective immunity (hypothermia halves it)
+immune_power_base  integer  permille    range 0 2000    domain=biological # undegraded immunity the effective value derives from
+dna_repair_gain    integer  permille    range 0 2000    domain=biological # cell-division error correction; neoplasm brake
+neoplasm_mass      integer  permille    range 0 1000    domain=physical   # growing-cell mass on a part; 0 = none
+neoplasm_accum     integer  milli-units range 0 1000000 domain=physical   # Euclid remainder for tumour growth (internal)
+neoplasm_seed_accum integer milli-units range 0 1000000 domain=physical   # deterministic initiation accumulator (internal)
+metastasis_accum   integer  milli-units range 0 1000000 domain=physical   # seeding accumulator once mass >= 750 (internal)
+vital_neural       integer  flag        range 0 1      domain=physical   # CNS part tag: hyperpyrexia + sepsis target
+# ---- pathogen strains & active infections (entity-carried, World Truth) ----
+antigen_signature  integer  units       range 0 4294967295 domain=biological # strain fingerprint; immune memory key
+virulence          integer  permille    range 0 1000    domain=biological # tissue destruction + toxin rate of a strain
+airborne_rate      integer  permille    range 0 1000    domain=biological # shed quantum frequency, respired route
+waterborne_rate    integer  permille    range 0 1000    domain=biological # shed quantum frequency, waste/water route
+contact_rate       integer  permille    range 0 1000    domain=biological # shed quantum frequency, touch/blood route
+incubation_ticks   integer  ticks       range 0 1000000 domain=biological # latency before symptoms/fever engage
+target_slot        text     slot        domain=biological # preferred body_slot for tissue damage
+pathogen_strain    integer  units       range 0 9223372036854775807 domain=biological # strain entity id carried by an infection/waste
+pathogen_load      integer  permille    range 0 1500    domain=biological # live pathogen mass inside the host
+antibody_level     integer  permille    range 0 1500    domain=biological # adaptive response magnitude
+infection_elapsed  integer  ticks       range 0 1000000000 domain=biological # ticks since establishment
+infection_load_accum integer milli-units range -100000000 100000000 domain=biological # growth remainder (internal)
+infection_ab_accum  integer milli-units range 0 100000000 domain=biological # antibody remainder (internal)
+shed_accum         integer  milli-units range 0 100000000 domain=biological # transmission quantum remainder (internal)
+strain_ref         integer  units       range 0 9223372036854775807 domain=biological # strain id stamped on shed waste
+immune_sig0        integer  units       range 0 4294967295 domain=biological # immune memory slot 0 (antigen_signature)
+immune_sig1        integer  units       range 0 4294967295 domain=biological # immune memory slot 1
+immune_sig2        integer  units       range 0 4294967295 domain=biological # immune memory slot 2
+immune_sig3        integer  units       range 0 4294967295 domain=biological # immune memory slot 3
+immune_sig4        integer  units       range 0 4294967295 domain=biological # immune memory slot 4
+immune_sig5        integer  units       range 0 4294967295 domain=biological # immune memory slot 5
+immune_sig6        integer  units       range 0 4294967295 domain=biological # immune memory slot 6
+immune_sig7        integer  units       range 0 4294967295 domain=biological # immune memory slot 7
+immune_count       integer  permille    range 0 8      domain=biological # occupied immune-memory slots
+passive_immune     integer  ticks       range 0 1000000 domain=biological # ticks of maternally-transferred immunity left
+# ---- biomedical material potency (Phase 10.4) --------------------------------
+antipyretic        integer  permille    range 0 1000    domain=observable # cooling/fever-suppressing potency of a material
+mutagenic          integer  permille    range 0 1000    domain=biological # cell-mutation exposure a material carries
+mutation_accum     integer  milli-units range 0 100000000 domain=biological # antigenic-drift roll accumulator (internal)
+drift_rolls         integer  units       range 0 1000000000 domain=biological # monotonic roll counter — LOD-invariant epoch source (internal)
+neoplasm_rolls      integer  units       range 0 1000000000 domain=biological # neoplasm founding roll counter (internal)
+metastasis_rolls    integer  units       range 0 1000000000 domain=biological # metastasis seed roll counter (internal)
+damage_accum        integer  milli-units range 0 100000000 domain=biological # tissue-damage remainder on an infection (internal)
+infection_toxin_accum integer milli-units range -100000000 100000000 domain=biological # toxin-shedding remainder (internal)
+# ---- zoonotic reservoirs, environmental reservoirs, sterilization (Phase 11) --
+reservoir_tolerance integer permille    range 0 1000    domain=biological # symbiont tolerance: >=700 hosts shed without virulence damage/fever
+zoonotic_jump_bias  integer permille    range 0 1000    domain=biological # host-adaptation mutation propensity on species jump (default 300)
+symbiont            integer flag        range 0 1       domain=biological # strain flag: commensal lineage a tolerant reservoir carries
+symbiont_signature  integer units       range 0 4294967295 domain=biological # host-side antigen signature its symbiont strain is seeded with
+symbiont_virulence  integer permille    range 0 1000    domain=biological # symbiont strain virulence template
+symbiont_airborne_rate integer permille range 0 1000    domain=biological # symbiont airborne shed rate template
+symbiont_waterborne_rate integer permille range 0 1000 domain=biological # symbiont waterborne shed rate template
+symbiont_contact_rate integer permille   range 0 1000    domain=biological # symbiont contact shed rate template
+symbiont_incubation_ticks integer ticks  range 0 1000000 domain=biological # symbiont incubation template
+symbiont_slot       text     slot        domain=biological # symbiont preferred body_slot template ("" = any wound)
+cooked_state        integer  permille     range 0 1000    domain=physical   # 0 raw/live, 1000 heat- or chemical-sterilized/preserved
+sterilization_temp  integer  deciC      range 0 20000   domain=physical   # temperature at which an entity sterilizes (0 = never)
+antimicrobial       integer  permille     range 0 1000    domain=physical   # chemical kill/preservation potency of a material (>=500 sterilizes on combine)
+burial_medium       integer  permille     range 0 1000    domain=physical   # isolation potency of a burial material (>=500 buries corpses)
+cremation_temp      integer  deciC      range 0 20000   domain=physical   # temperature at which a corpse is cremated (0 = never)
+corpse_decay_level  integer  permille     range 0 1000    domain=observable # rot stage of a dead organism (0 = fresh)
+corpse_decay_accum  integer  milli-units  range 0 100000000 domain=physical # corpse decay Euclid remainder (internal)
+buried              integer  flag         range 0 1       domain=physical   # corpse interred: odor/contamination/pathogen emission stops
+stagnation_level    integer  permille     range 0 1000    domain=physical   # still-water fouling stage (0 = fresh)
+stagnation_accum    integer  milli-units  range 0 100000000 domain=physical # stagnation Euclid remainder (internal)
+stagnation_rate     integer  milli-units/tick range 0 1000000 domain=physical # material: how fast standing water fouls
+flow_rate           integer  permille     range 0 1000    domain=physical   # material: water exchange; 0 = stagnant
+reservoir_spread_accum integer milli-ticks range 0 100000000 domain=physical # reservoir emission quantum remainder (internal)
+cremated            integer  flag         range 0 1       domain=physical   # corpse destroyed by heat: inert husk, pathogens gone
+spillover_rolls     integer  units        range 0 1000000000 domain=biological # monotonic jump-roll counter per host (internal)
+spore_rate           integer  permille     range 0 1000    domain=biological # plant-pathogen strain: spore shed rate (0 = not a plant pathogen)
+blight_susceptibility integer permille    range 0 1000    domain=biological # flora: vulnerability to spore-borne blight (0 = immune)
+soil_spore_load      integer  permille     range 0 1000    domain=physical   # viable pathogen spores held in a soil patch (0 = clean)
+soil_strain_ref      integer  units        range 0 9223372036854775807 domain=physical # entity id of the strain the soil bank carries (0 = none)
+soil_host_kind       text     slot         domain=physical # species name the soil strain is adapted to ("" = any susceptible flora)
+soil_nutrient        integer  permille     range 0 2000    domain=physical   # fertility credit in a soil patch (ash fertilization)
+spore_decay_rate     integer  permille/tick range 0 1000   domain=physical   # material: how fast a soil spore bank dies back unfed
+spore_decay_accum    integer  milli-units  range 0 100000000 domain=physical # soil spore Euclid remainder (internal)
+spore_accum          integer  milli-units  range 0 100000000 domain=physical # spore shed quantum remainder on an infection (internal)
+spore_rolls          integer  units        range 0 1000000000 domain=physical # monotonic spore-target roll counter (internal)
+yield_penalty        integer  permille     range 0 1000    domain=observable # fruiting slowdown imposed by blight infection (0 = healthy)
+blight_marks         integer  permille     range 0 1000    domain=observable # visible blight/wilt signs on a plant (0 = clean)
+spores_deposited     integer  flag         range 0 1       domain=physical   # corpse already leached its spore load into the soil
+ash_nutrient_bonus   integer  permille     range 0 2000    domain=physical   # material: fertility returned to soil when biomass burns to it
+
+# ---- vector ecology, herd immunity & resistance selection (Phase 11.3) ----
+is_disease_vector   integer  flag         range 0 1       domain=biological # species is a disease vector (bites/hosts carry strains)
+vector_borne_rate   integer  permille     range 0 1000    domain=biological # strain: transmission efficiency through a vector bite
+vector_optimal_temp_min integer deciC   range -1000 2000 domain=biological # vector: lower bound of its active temperature band
+vector_optimal_temp_max integer deciC   range -1000 2000 domain=biological # vector: upper bound of its active temperature band
+vector_requires_stagnant_water integer flag range 0 1   domain=biological # vector: needs stagnation_level > vector_stagnation_min water nearby to be active
+vector_stagnation_min integer permille    range 0 1000    domain=biological # vector: fouling level that counts as breeding water (default 500)
+vector_dormant       integer  flag         range 0 1       domain=biological # vector: 1 = torpid (out of season / dry), no biting or breeding
+vector_bite_radius   integer  units        range 1 1000    domain=biological # vector: host-contact range for pickup and injection
+vector_bite_rate     integer  permille/tick range 0 1000  domain=biological # vector: bite-contact quantum rate while active
+vector_bite_accum    integer  milli-units  range 0 100000000 domain=physical # vector: bite quantum remainder (internal)
+vector_breed_accum   integer  milli-units  range 0 100000000 domain=physical # vector: breeding quantum remainder (internal)
+vector_fecundity     integer  permille/tick range 0 1000  domain=biological # vector: offspring quanta rate while active (0 = cannot breed)
+vector_carrier_load  integer  permille     range 0 2000    domain=biological # vector: pathogen_load a picked-up strain establishes in the vector
+vector_bite_rolls    integer  units        range 0 1000000000 domain=physical # vector: monotonic bite-target roll counter (internal)
+vector_brood_rolls   integer  units        range 0 1000000000 domain=physical # vector: monotonic brood-spawn roll counter (internal)
+vector_brood_cap     integer  units        range 1 1000    domain=biological # vector: conspecifics in bite range that pause breeding (density dependence)
+stagnation_hist_level integer permille    range 0 1000    domain=physical   # water: stagnation_level at the start of the last drift window
+stagnation_hist_acc  integer  milli-units  range 0 100000000 domain=physical # water: stagnation_accum at the start of the last drift window
+stagnation_hist_rate integer  milli-units/tick range 0 1000000 domain=physical # water: stagnation_rate over the last drift window
+stagnation_hist_start integer ticks      range 0 1000000000 domain=physical # water: clock tick the last drift window began at
+immune_cost_threshold integer permille   range 0 2000     domain=biological # immunity above this base costs extra metabolism
+immune_cost_permille integer permille    range 0 1000     domain=biological # metabolic surcharge per permille of immune excess
+immune_cost_accum    integer  milli-units range 0 100000000 domain=physical # immune-cost energy drain remainder (internal)
+passive_sig_count    integer  units        range 0 8       domain=biological # leading immune_sig slots borrowed from the mother (cleared on expiry)
+repro_mutation_rolls integer  units        range 0 1000000000 domain=biological # monotonic per-actor reproduction counter (internal)
+
+# ---- causal proto-language, dialects & inscriptions (Phase 12.1) ----
+vocal_capability     integer  permille     range 0 1000    domain=biological # species: ability to produce structured vocalization (0 plants, ~150 beasts, 800+ sapient)
+phoneme_harshness    integer  permille     range 0 1000    domain=biological # species: consonant harshness bias folded into phoneme seeds
+syllable_length_bias integer  units        range 1 4       domain=biological # species: mean syllable count per coined word
+glyph_angularity       integer  permille     range 0 1000    domain=biological # species: angularity bias folded into glyph seeds (high = rune-like strokes)
+language_id          integer  units        range 0 1000000000 domain=social  # individual: speech community id (0 = no language yet)
+concept_key          text     none       domain=social     # semantic_concept/lexical_entry: stable causal concept id (discovery key or cause>action>effect signature)
+concept_kind         integer  units        range 0 10      domain=social     # semantic_concept: 1 object, 2 action, 3 bio-state, 4 causal-rule
+cause_key            text     none       domain=social     # semantic_concept (rule): cause side of the causal signature
+action_key           text     none       domain=social     # semantic_concept: action verb of the causal signature
+effect_key           text     none       domain=social     # semantic_concept (rule): effect side of the causal signature
+chronicle            text     none       domain=social     # semantic_concept: objective World-Truth description of the fact
+phoneme_seed         integer  units        range 0 4294967295 domain=social  # lexical_entry: spoken form seed (drifts with dialect)
+glyph_seed           integer  units        range 0 4294967295 domain=social  # lexical_entry: written form seed (stable once script is fixed)
+glyph_text           text     none       domain=social     # inscription: rendered glyph string carved on the surface
+concept_keys         text     none       domain=social     # inscription: '|'-joined concept keys in glyph order
+language_name        integer  units        range 0 1000000000 domain=social  # language: community id this registry entity tracks
+dialect_drift_accum  integer  milli-units  range 0 100000000 domain=physical  # language: drift quantum remainder (internal)
+dialect_drift_rate   integer  milli-units/tick range 0 1000 domain=social    # language: base drift rate while members stay in contact
+dialect_drift_iso    integer  permille     range 0 1000    domain=social     # language: isolation multiplier when no two members are in comm range
+dialect_drift_rolls  integer  units        range 0 1000000000 domain=physical # language: monotonic dialect-shift counter (internal)
+bilingual_familiarity integer permille     range 0 1000    domain=social     # mind-side threshold (species/material): familiarity that counts as bilingual
+inscription_durability integer permille    range 0 1000    domain=physical   # material/entity: how long carved glyphs survive weathering
+carving_hardness_req integer  units        range 0 1000    domain=physical   # material: minimum tool hardness needed to carve it
+erosion_level        integer  permille     range 0 1000    domain=physical   # inscription: 0 pristine .. 1000 illegible
+erosion_accum        integer  milli-units  range 0 100000000 domain=physical   # inscription: erosion quantum remainder (internal)
+semantic_shift_seed  integer  units        range 0 4294967295 domain=social  # lexical_entry: accumulated oral-semantic drift seed (neighbor-atom reinterpretation)
+atom_key              text     none       domain=social     # semantic_atom: stable atomic-meaning id (object/action/state/relation signature)
+atom_kind             integer  units        range 0 10      domain=social     # semantic_atom: 1 object, 2 action, 3 bio-state, 4 relation (CAUSE/NEGATE/RESULT)
+clause_atoms          text     none       domain=social     # inscription: ';'-joined causal clauses, each "lang:entryId,entryId,..." in clause order
+language_id2          integer  units        range 0 1000000000 domain=social  # inscription: second language_id for bilingual (Rosetta) carvings
+portable_surface      integer  permille     range 0 1000    domain=physical   # material/entity: may be carried as a mobile inscription medium (clay tablet, bone)
+inscription_author   integer  units                     domain=social  # inscription: entity id of the carver (kNoEntity=0 when unknown)
+artifact_engrams      text     none       domain=social     # inscription: up to 4 "E|verb|charge|sigma|focus|synth|wh|w1h|y" neural-engram lines carved from the author's top-charge replay transitions
+inscription_tick     integer  ticks        range 0 1000000000 domain=social  # inscription: world tick the carving was made
+dialect_drift_threshold integer milli-units range 1 100000000 domain=social # language: accum per phoneme-shift roll
+
+# ---- inductive economy: subjective value, ownership, credit (Phase 12.2) ----
+# Material-level physical axes — prop_of() falls back to material defaults,
+# so every goods entity inherits them without instance props.
+intrinsic_scarcity  integer permille     range 0 1000    domain=physical   # material: inherent rarity — raises exchange value
+portability_score   integer permille     range 0 1000    domain=physical   # material: carry/split/store suitability — money axis
+spoilage_rate       integer permille     range 0 1000    domain=physical   # material: value-decay — perishables cannot store value
+# Item-level possession truth (observable: "that thing is in her hands").
+possessed_by        integer units                     domain=observable # item: entity id of current holder (0 = loose in world)
+possessed_kind      text     none                     domain=observable # item: kind_name snapshot at claim time (survives stack merges)
+possession_ticks    integer units        range 0 1000000000 domain=physical # item: ticks held by current possessor (internal)
+theft_flag          integer units        range 0 1000000 domain=physical   # item: exposure window left after an unwitnessed grab (internal)
+# Agent-level social standing.
+trade_reputation    integer units        range 0 2000    domain=social     # agent: credit standing (absent = neutral 1000)
+credit_term_ticks   integer ticks        range 0 1000000 domain=social     # agent/species: standard deferred-payment horizon
+# debt_obligation entity: a World-Truth IOU between two agents.
+debt_value          integer units        range 0 1000000000 domain=social # debt_obligation: outstanding value, trade units
+due_tick            integer ticks        range 0 1000000000 domain=social # debt_obligation: repayment deadline
+debtor_id           integer units                     domain=social     # debt_obligation: who owes
+creditor_id         integer units                     domain=social     # debt_obligation: who is owed
+debt_status         integer units        range 0 10     domain=social     # debt_obligation: 0 open, 1 settled, 2 defaulted
+# language/community entity: "mid:fixedpoint;..." store-of-value consensus.
+# fixedpoint = permille * 64 — the fraction IS the Euclid accumulator.
+monetary_consensus  text     none                     domain=social     # community: per-material money candidacy (0..64000)
+
+# ---- political/legal domain: emergent norms, authority, credit of office ----
+social_legitimacy    integer units         range 0 2000   domain=social   # agent: political/moral standing (absent = 500)
+public_pool          integer units         range 0 1000000000 domain=social # agent: tribute stock held for the community
+last_relief_tick     integer ticks         range 0 1000000000 domain=social # agent: last scarcity relief dispatched
+# inscription entity: codified communal norm — [action] -> [sanction]
+law_action           text     none                     domain=social     # inscription: taboo action key this carving binds
+law_sanction         text     none                     domain=social     # inscription: sanction class (restitution/ostracism)
+law_aversion         integer permille     range 0 1000   domain=social     # inscription: aversion level the law enforces
+# language entity: communal political memory (like monetary_consensus)
+norm_table           text     none                     domain=social     # community: "action:fixed;" taboo aversion ledger
+ostracism_table      text     none                     domain=social     # community: "agent_id:fixed;" collective outlaw ledger
+
+# ---- architectural domain: enclosures, span physics, weathering, trails ----
+# Material-level structural & climatic capability (0..1000 permille unless noted).
+load_bearing_strength integer permille     range 0 1000   domain=physical # material: compression/load capacity for walls & roofs
+max_span               integer units                   domain=physical # material: longest unsupported horizontal span (0 = cannot bridge)
+thermal_insulation     integer permille     range 0 1000   domain=physical # material: heat/wind barrier of a built shell
+weather_resistance     integer permille     range 0 1000   domain=physical # material: resistance to rain/wind erosion
+# Agent/species-level form preference — biases layout, never forbids it.
+architectural_style_bias integer permille   range 0 1000   domain=cognitive # agent: emergent structural form preference
+# enclosure entity: one roofed space; nesting is spatial, not typed.
+footprint_radius       integer units                   domain=physical # enclosure: floor radius in map units
+enclosure_ratio        integer permille     range 0 1000   domain=physical # enclosure: wall/roof coverage of the perimeter
+insulation_factor      integer permille     range 0 1000   domain=physical # enclosure: effective thermal barrier actually achieved
+habitable_score        integer permille     range 0 1000   domain=physical # enclosure: ergonomics verdict (portal+area+ventilation)
+spatial_complexity     integer permille     range 0 1000   domain=physical # enclosure: maze-ness (nesting depth + portals + inner rooms)
+access_barrier         integer permille     range 0 1000   domain=physical # enclosure: forced-entry difficulty for bypass/barrier checks
+arch_style             text     none                     domain=physical # enclosure: emergent form class label (radial/court/burrow/tower)
+decay_accum            integer units                   domain=physical # enclosure: weathering Euclid accumulator (permille-ticks)
+# portal entity: a passage node on an enclosure's edge; destination is
+# resolved spatially (nearest other enclosure, else the outside).
+portal_open            integer units        range 0 1    domain=physical # portal: passage currently passable
+
+# ---- myth, oral literature, ritual & diplomacy (Phase 12.5) -------------------
+# Cognitive axes read off the agent entity (species defaults, per-individual
+# overrides) — agency attribution and rhythmic sensitivity, never labels.
+agency_attribution_bias integer permille     range 0 1000   domain=cognitive # agent: tendency to read will into unexplained causal shocks
+rhythmic_meter_bias      integer permille     range 0 1000   domain=cognitive # agent: sensitivity to syllable/meter repetition in retelling
+# lexical_entry / oral tradition state (World Truth on the word itself).
+transmission_count       integer units                   domain=social     # lexical_entry: times the word/clause crossed a speaker's lips
+poetic_cadence           integer permille     range 0 1000   domain=social     # lexical_entry: meter match of its rendered phoneme chain
+oral_genre               text     none                     domain=social     # lexical_entry: "" / proverb / epic once cadence+transmission crystallize
+# semantic_concept / inscription: the supernatural reading of an unexplained
+# causal key — agent name and appeasement are DERIVED, never a god list.
+sacred_key               text     none                     domain=social     # entity: causal key this concept mythologizes
+sacred_agent             text     none                     domain=social     # entity: deterministic will-attribution name (seed-derived)
+appeasement_action       text     none                     domain=social     # entity: derived soothing act (heat/share/...) for the rite
+sacred_valence           text     none                     domain=social     # entity: "curse" (trauma-born taboo) / "blessing" (salvation-born veneration)
+# language entity: communal diplomacy ledger — "peer_lang:trust;" pairs,
+# symmetric across both tables; treaty markers ride the same text.
+diplo_table              text     none                     domain=social     # language: inter-community trust ledger
+treaty_clause            text     none                     domain=social     # inscription: non_aggression / free_trade / tribute_pact
+
+# ---- warfare, logistics & emergent weapons R&D (Phase 12.6) -------------------
+# Weapon/armor/energetic channels are MATERIAL properties; composites take the
+# max of their parts (CompositionModel). No weapon, armor or charge names exist
+# in code — a "spear", "bow" or "bomb" is whatever these numbers add up to.
+edge_sharpness           integer permille     range 0 1000   domain=physical # pressure concentration of an edge/point: cuts soft tissue (bleed)
+blunt_mass               integer permille     range 0 1000   domain=physical # impact mass density: impulse through soft armor into bone/organs
+elasticity               integer permille     range 0 1000   domain=physical # stored strain energy of a flexing frame (launchers)
+armor_penetration_resist integer permille     range 0 1000   domain=physical # worn/held protection: blocks cutting, blunts impulse by 1/3
+volatility               integer permille     range 0 1000   domain=physical # ignition sensitivity of an energetic material
+expansion_force          integer permille     range 0 1000   domain=physical # gas expansion pressure when it ignites (blast)
+coat_toxin               integer permille     range -128 128  domain=physical # weapon: signed toxin charge a penetrating edge injects into toxin_load (negative = antidote film)
+coat_strain              integer units                    domain=physical # weapon: pathogen strain id a penetrating edge injects
+launch_impulse           integer units        range 0 1000000 domain=physical # emergent: elastic frame x string tension (composite)
+# agent military state (World Truth on the agent entity)
+combat_morale            integer permille     range 0 1000   domain=social   # fighting spirit; < 200 = the soldier routs
+routed                   integer units        range 0 1    domain=social   # 1 = fled/broken ranks (morale collapse)
+war_target               integer units                    domain=social   # language_id of the community this soldier marches against
+supply_depot_link        integer units                    domain=social   # enclosure id whose stores feed this soldier
+
+# ---- maritime physics (Primordial ruleset): swimming, buoyancy, watercraft ----
+swim_skill        integer permille  range 0 1000       domain=biological # individual: practice in deep water; cheaper strokes
+float_capacity    integer grams     range 0 100000000  domain=physical   # composite: lift its parts give in water (from part densities vs water)
+wave_rating       integer permille  range 0 1000       domain=physical   # composite: swell (wave_at) it survives undamaged
+waterproofing     integer permille  range 0 1000       domain=physical   # material: seals seams/hulls against water
+
+# ---- conditioning / endurance (open-ended training) ---------------------------
+# Any fatiguing work accrues `exertion` strain; a FED rest converts it into
+# `endurance` (supercompensation) scaled by the heritable `plasticity` locus.
+# Endurance discounts the energy cost of physical effort, slows fatigue
+# accrual and speeds rest recovery; disuse decays it back toward the
+# genetic `endurance_base` floor. Baldwin: base/plasticity are gene loci —
+# high-strain populations evolve them through ordinary selection.
+endurance          integer permille     range 0 1000    domain=biological # current conditioning (trained phenotype)
+endurance_base     integer permille     range 0 1000    domain=biological # genetic vigor: spawn value + disuse floor (heritable)
+plasticity         integer permille     range 0 3000    domain=biological # heritable gain rate of conditioning per strain (1000 = typical)
+exertion           integer milli-units  range 0 100000000 domain=physical  # unabsorbed training strain (internal; rest consumes it)
+endurance_credit   integer milli-permille range -1000000000 1000000000 domain=physical # sub-permille conditioning accumulator (internal)
+endurance_daccum   integer milli-permille range 0 1000000000 domain=physical # disuse-decay remainder (internal)
+
+# ---- trophic web & seasonal ranges (Phase 17) -------------------------------
+# Data-driven food-chain structure. trophic_tier orders who eats whom
+# (0 producer/flora, 1 primary consumer, 2 mesopredator, 3 predator,
+# 4 apex, 5 deep apex); prey_tier_max caps which tiers a hunter may take
+# (0 = won't hunt live prey). trophic_tier is domain=observable so minds
+# can remember "that thing is edible game" — the rest is private
+# physiology/instinct. No species names appear in engine code.
+trophic_tier            integer  units   range 0 5        domain=observable # 0 flora .. 5 deep apex
+prey_tier_max           integer  units   range 0 5        domain=biological # highest tier this organism hunts (0 = none)
+hunt_range              integer  units                   domain=biological # how far it senses live game
+scent_radius            integer  units                   domain=biological # how far carrion/game odor reaches
+herd_cohesion           integer  permille range 0 1000   domain=biological # pull toward same-kind neighbours
+territorial_radius      integer  units   range 0 100000 domain=biological # home range around anchor_x/y
+activity_phase          integer  units   range 0 3       domain=biological # 0 any, 1 diurnal, 2 nocturnal, 3 crepuscular
+fire_fear               integer  permille range 0 1000   domain=biological # panic above this/2 suppresses hunting
+migration_drive         integer  permille range 0 1000   domain=biological # per-tick chance (permille) of a range step
+anchor_x                integer  units                   domain=physical   # territorial anchor (set on first drift)
+anchor_y                integer  units                   domain=physical
+# flora seasonality: growing_mask bit s = grows in season s (0 spring..
+# 3 winter); dormant_growth_permille scales regrowth in off-seasons.
+growing_mask            integer  units   range 0 15      domain=physical
+dormant_growth_permille integer  permille range 0 1000   domain=physical
+# innate weaponry (Phase 17): a body with no wielded tool still hits with
+# whatever it grew — natural_edge reads as `sharp`, natural_blunt as
+# `blunt_mass`, natural_toxin as `coat_toxin` (envenomation on a skin
+# break). All permille of the blow profile; 0 = bare fist.
+natural_edge            integer  permille range 0 1000   domain=biological
+natural_blunt           integer  permille range 0 1000   domain=biological
+natural_toxin           integer  permille range 0 1000   domain=biological
+natural_force           integer  units   range 0 10000  domain=biological # impact energy of a bare-handed kill-blow
+
+# ---- domestication, husbandry & cultivation (Phase 18) ----------------------
+# All behavioural thresholds are data: a species opts in by declaring
+# tameability > 0; wildness starts high and falls with repeated positive
+# contact (share-fed meals). Below the species' bond_threshold the animal
+# bonds to its feeder (a `bonded` relation edge) and follows it.
+wildness               integer  permille range 0 1000   domain=biological # feral level; low = tractable
+bond_threshold         integer  permille range 0 1000   domain=biological # wildness at/below which bonding forms
+tameability            integer  permille range 0 1000   domain=biological # how readily positive contact calms fear
+milk_yield             integer  units/tick range 0 100  domain=biological # bonded milk produced per 1000 ticks
+wool_yield             integer  units/tick range 0 100  domain=biological # bonded fiber produced per 1000 ticks
+pack_load_bonus        integer  permille range 0 1000   domain=biological # cargo capacity multiplier for bonded pack animals
+scent_alert_radius     integer  units                   domain=biological # bonded watchdog: smells predators within this range
+mount_capable          integer  flag     range 0 1      domain=biological # bonded animal can carry a rider
+milk_credit            integer  milli-units range 0 100000000 domain=physical # internal yield accumulator
+wool_credit            integer  milli-units range 0 100000000 domain=physical # internal yield accumulator
+alert_cooldown         integer  ticks     range 0 100000 domain=physical   # internal scent-alert refractory
+# cultivation: `sow` consumes a propagule/seed and grows the declared
+# species as a crop; `growth` accrues toward `growth_ticks` before the
+# plant fruits; `irrigation_credit` ticks of watered soil boost the
+# effective moisture the fruit drift sees.
+cultivated             integer  flag     range 0 1      domain=physical
+growth                 integer  ticks     range 0 1000000 domain=physical
+growth_ticks           integer  ticks     range 0 1000000 domain=biological # ticks to first fruiting
+irrigation_credit      integer  ticks     range 0 100000 domain=physical   # watered-soil ticks remaining
+# husbandry products
+# metallurgy material descriptors (Phase 18): the smelting RECIPE still
+# lives in processes.txt; these props let agents assess ore quality and
+# metal workability without naming materials in code.
+smelt_temp             integer  deciC  range 0 30000  domain=physical   # material: nominal smelt temperature
+ore_tag                text     tag                  domain=physical     # material: ore family label (e.g. "copper","tin","iron")
+malleability           integer  permille range 0 1000   domain=physical   # material: how easily it work-hardens/bends
+smelt_yield            integer  permille range 0 1000   domain=physical   # material: expected metal recovery permille
+granary_seal           integer  permille range 0 1000   domain=physical   # enclosure: spoilage reduction for contained goods
+
+# ---- CL-1 brain hyper-genes (Phase 2): heritable via `gene` loci ----------
+# Appended LAST on purpose: PropId order feeds Genome::loci sorting and
+# inherit_allele's per-index draws — inserting mid-file would re-sequence
+# every later locus and silently re-roll all inheritance.
+mind_brain_work          integer milliMAC    range 0 100000000 domain=cognitive  # imagination MACs owed to metabolism (CL-1)
+brain_hidden             integer units       range 32 96     domain=cognitive  # CL-1 hidden width {32,48,64,96}
+brain_lr                 integer permille    range 0 2000    domain=cognitive  # lifetime WM learning rate
+brain_trace_decay        integer permille    range 0 1024    domain=cognitive  # imagination discount gamma*1024
+brain_mut_scale          integer permille    range 0 1000    domain=cognitive  # birth mutation amplitude
+
+# ---- CL-1 Phase 3: respiratory gas exchange & amphibian evolution ---------
+# `oxygen` is blood O2 (0..1000); `organ_lung_gain`/`organ_gill_gain` are
+# heritable expression loci (permille) that set BOTH gas-exchange rate and
+# upkeep cost — maximizing both organs is metabolically expensive.
+oxygen                integer  permille range 0 1000   domain=biological # blood oxygen saturation
+organ_lung_gain       integer  permille range 0 1000   domain=biological # lung expression locus
+organ_gill_gain       integer  permille range 0 1000   domain=biological # gill expression locus
+resp_accum             integer  milli-units range 0 1000000000 domain=biological # respiration Euclid remainder (organ upkeep + O2 exchange)
+need_accum_hunger    integer permille^2 range 0 100000000 domain=need # juvenile need-drift remainder (Euclid LOD, internal)
+need_accum_thirst    integer permille^2 range 0 100000000 domain=need # juvenile need-drift remainder (Euclid LOD, internal)
+juvenile_need_scale  integer permille range 0 1000 domain=biological # juvenile metabolic need discount (default 500)
+birth_energy         integer  milliJ      range 0 400000 domain=biological # neonatal energy endowment; litter split exactly across both parents (maternal investment, conserved)
+thirst_scale         integer  permille    range 0 1000   domain=biological # thirst drift scale at all ages (default 1000); species hydration economy, composes with juvenile_need_scale

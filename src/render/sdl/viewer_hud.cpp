@@ -178,7 +178,10 @@ namespace simlab_viewer {
         if (!std::filesystem::exists(slot_path(slot), ec)) return si;
         si.exists = true;
         si.mtime = std::filesystem::last_write_time(slot_path(slot), ec);
-        const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(si.mtime);
+        // portable file_time -> system_clock (clock_cast is missing in NDK libc++)
+        const auto sys = std::chrono::system_clock::now() +
+            std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                si.mtime - std::filesystem::file_time_type::clock::now());
         const std::time_t tt = std::chrono::system_clock::to_time_t(sys);
         char buf[64]; std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", std::localtime(&tt));
         si.when = buf;

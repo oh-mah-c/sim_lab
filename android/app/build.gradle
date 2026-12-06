@@ -1,0 +1,35 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace = "org.libsdl.app"
+    compileSdk = 36
+    defaultConfig {
+        applicationId "org.libsdl.app.sunnyworld"
+        minSdk = 24
+        targetSdk = 36
+        versionCode 1
+        versionName "1.0"
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDir 'src/main/jniLibs'
+        }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true   // extract .so at install: dlopen() needs real files
+        }
+    }
+    aaptOptions {
+        noCompress 'gguf'              // 1.1 GB model: never recompress
+    }
+}

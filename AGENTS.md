@@ -1488,3 +1488,39 @@ array, fast/anchor plasticity and WM1/WM2 are gone.
 - NarrativeHost fixes: n_batch/n_ubatch now = n_ctx (was 512 — prompts
   >512 tokens silently failed generate()); submit_prompt gained optional
   max_new override + KV-window budget clamp.
+
+## Android build (arm64-v8a APK)
+
+- Toolchain installed under `~/android-sdk` (platforms android-35/36,
+  build-tools 35/36, ndk;27.2.12479018) + cmake at /tmp/cmake-*/bin/cmake
+  (or `CMAKE=`). Host compiler lives in `~/toolchain/bin` (g++/make) —
+  export PATH before `make`.
+- `android/build.sh` builds three native pieces into
+  `android/app/src/main/jniLibs/arm64-v8a/`:
+  llama.cpp (`third_party/llama.cpp`, vendored copy of the lang-host
+  source) -> libllama.so+libggml*.so; SDL3 (`third_party/SDL-main`,
+  shared, vulkan/gpu off) -> libSDL3.so; and libmain.so = engine
+  (`src/*.cpp` + `src/render/*.cpp` + `src/render/sdl/*.cpp`) + imgui
+  (sdl3/renderer3 backends) compiled with the NDK clang++.
+- `android/` is a Gradle project derived from SDL3's android-project:
+  `SunnyworldActivity extends SDLActivity` extracts `assets/data/` to
+  internal storage and preloads `llama`; `getLibraries()` =
+  SDL3/llama/main. SDLActivity dlsyms `SDL_main` in libmain.so —
+  viewer_main.cpp exports it under `#ifdef __ANDROID__`.
+- Code portability notes: NDK libc++ lacks `std::jthread` (use
+  `std::thread`) and `std::chrono::clock_cast` (manual epoch-offset
+  conversion in viewer_hud.cpp slot_info). Android paths: data dir and
+  LLM model resolve via `SDL_GetAndroidInternal/ExternalStoragePath`
+  (viewer_main.cpp, viewer_mind.cpp, both `#ifdef __ANDROID__`).
+- LLM on Android: libllama is a DT_NEEDED of libmain so NarrativeHost's
+  bare-sonname dlopen finds it (lib_dir=""). Bundled model:
+  `qwen2.5-0.5b-instruct-q4_k_m.gguf` (~468 MB) sits in
+  `android/app/src/main/assets/llm/` and is extracted once to internal
+  storage `models/` by SunnyworldActivity (size-checked, no re-copy).
+  viewer_mind scans internal THEN external `models/` dirs and picks the
+  lexicographically-first *.gguf — no hardcoded filename; adb push of any
+  GGUF to `/sdcard/Android/data/org.libsdl.app.sunnyworld/files/models/`
+  also works. The 1.5B desktop model stays at
+  `third_party/models/qwen2.5-1.5b-instruct-q4_k_m.gguf`.
+- Build APK: `cd android && ANDROID_HOME=~/android-sdk ./gradlew
+  assembleDebug` -> `android/app/build/outputs/apk/debug/app-debug.apk`.

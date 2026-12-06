@@ -8,7 +8,7 @@
 // Wraps llama.cpp (vendored under third_party/lang-host, built to
 // third_party/llama-build) and a GGUF instruct model (default
 // third_party/models/qwen2.5-1.5b-instruct-q4_k_m.gguf) on a dedicated
-// std::jthread. The sim thread only calls submit()/poll() — a bounded,
+// std::thread. The sim thread only calls submit()/poll() — a bounded,
 // mutex-protected queue. The worker never touches World state, so
 // state_hash() is bit-identical with the host on or off.
 //
