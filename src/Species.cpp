@@ -1,6 +1,7 @@
 #include "simlab/Species.hpp"
 #include <cctype>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace simlab {
@@ -156,6 +157,18 @@ std::uint32_t SpeciesRegistry::add(SpeciesDef def) {
     defs_.push_back(std::move(def));
     return defs_.back().id;
 }
+std::uint32_t SpeciesRegistry::upsert(SpeciesDef def) {
+    if (def.name.empty()) return 0;
+    const auto it = by_name_.find(def.name);
+    if (it != by_name_.end()) {
+        const std::uint32_t id = it->second;
+        def.id = id;
+        defs_[id - 1] = std::move(def);
+        return id;
+    }
+    return add(std::move(def));
+}
+
 const SpeciesDef* SpeciesRegistry::find(std::uint32_t id) const {
     if (id == 0 || id > defs_.size()) return nullptr;
     return &defs_[id - 1];
@@ -163,6 +176,78 @@ const SpeciesDef* SpeciesRegistry::find(std::uint32_t id) const {
 const SpeciesDef* SpeciesRegistry::find_name(const std::string& name) const {
     const auto it = by_name_.find(name);
     return it == by_name_.end() ? nullptr : find(it->second);
+}
+
+std::string species_def_to_text(const SpeciesDef& d,
+                                const PropertyRegistry& props,
+                                const MaterialRegistry& materials) {
+    // Line keywords — a prop sharing one of these names would be parsed
+    // as syntax, not data, so such a def is not exportable.
+    static const std::set<std::string> kKeys = {
+        "kind", "material", "density", "condition", "body_part",
+        "innate", "gene"};
+    auto has_ws = [](const std::string& s) {
+        return s.find_first_of(" \t") != std::string::npos;
+    };
+    auto pval = [](const Value& v) -> std::string {
+        switch (v.type) {
+            case ValType::Integer: case ValType::Fixed:
+                return std::to_string(v.i);
+            case ValType::Boolean: return v.b ? "1" : "0";
+            case ValType::Text:    return v.s;
+            case ValType::Ref:     return std::to_string(v.target);
+        }
+        return {};
+    };
+    if (d.name.empty() || has_ws(d.name) || d.material == kNoMaterial)
+        return {};
+    const MaterialDef* md = materials.find(d.material);
+    if (!md) return {};
+    std::string out = "species " + d.name + "\n";
+    out += d.fauna ? "  kind fauna\n" : "  kind flora\n";
+    out += "  material " + md->name + "\n";
+    out += "  density " + std::to_string(d.density) + "\n";
+    for (const FormationCondition& c : d.conditions)
+        out += "  condition " + c.field + " " + std::to_string(c.lo) +
+               " " + std::to_string(c.hi) + "\n";
+    for (const PartSpec& ps : d.anatomy) {
+        const MaterialDef* pm = materials.find(ps.material);
+        if (!pm || ps.name.empty() || has_ws(ps.name) || has_ws(ps.slot) ||
+            has_ws(ps.role))
+            return {};
+        out += "  body_part " + ps.name + " " + pm->name + " " + ps.slot +
+               " " + ps.role + " " + std::to_string(ps.vital) + " " +
+               std::to_string(ps.size);
+        for (const auto& [pid, v] : ps.extra.entries) {
+            const PropertyDef* pd = props.find(pid);
+            // the format expresses extras as a single text token or an
+            // integer — anything else cannot round-trip through parse()
+            if (!pd || (v.type != ValType::Text &&
+                        v.type != ValType::Integer) ||
+                (v.type == ValType::Text && has_ws(v.s)))
+                return {};
+            out += " " + pd->name + "=" + pval(v);
+        }
+        out += "\n";
+    }
+    for (const std::string& v : d.innate) {
+        if (v.empty() || has_ws(v)) return {};
+        out += "  innate " + v + "\n";
+    }
+    for (const PropId g : d.genes) {
+        const PropertyDef* gd = props.find(g);
+        if (!gd) return {};
+        out += "  gene " + gd->name + "\n";
+    }
+    for (const auto& [pid, v] : d.props.entries) {
+        const PropertyDef* pd = props.find(pid);
+        if (!pd || kKeys.count(pd->name)) return {};
+        const std::string pv = pval(v);
+        if (pv.empty() || has_ws(pv)) return {};   // single-token values only
+        if (!props.value_ok(*pd, v)) return {};    // would fail re-parse
+        out += "  " + pd->name + " " + pv + "\n";
+    }
+    return out;
 }
 
 }  // namespace simlab

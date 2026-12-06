@@ -28,6 +28,7 @@
 #include "simlab/GenePool.hpp"
 #include "simlab/Brain.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -257,6 +258,43 @@ struct Viewer {
 
 
     std::unordered_map<EntityId, Vec2> c_speaker_pos;
+
+
+    // ---- Species Studio: anatomy-map editor for user species --------------
+    // All edits live in a viewer-side draft (`sp_def`); the World is only
+    // touched by post()ed commands (define_species + spawn pack) on the sim
+    // thread. Registry name lists are cached under the world lock.
+    bool show_species_studio = false;
+    std::uint64_t sp_cache_tick = ~0ull;   // c_tick the name caches were built at
+    std::vector<std::string> sp_species_names;
+    std::vector<std::string> sp_mat_names;   // index + 1 == MaterialId
+    std::vector<std::string> sp_prop_names;  // index == PropId (0 = none)
+    std::vector<char> sp_prop_genable;       // parallel: Integer/Fixed only
+    std::vector<PropertyDef> sp_prop_defs;   // index == PropId
+    std::vector<SpeciesDef> sp_defs;         // registry snapshot for the picker
+    // frozen-content snapshots for species_def_to_text (materials CAN grow
+    // at runtime via syntheses — SharedReg copies share the pre-mutation
+    // registry, so a later detach never invalidates this view)
+    SharedReg<PropertyRegistry> sp_props_reg;
+    SharedReg<MaterialRegistry> sp_mat_reg;
+    bool show_species_preview = false;
+    std::string sp_preview;                  // last generated blueprint text
+    SpeciesDef sp_def;                       // the working draft
+    bool sp_is_new = false;                  // draft not yet in the registry
+    char sp_name_buf[64] = "";
+    int sp_kind = 0;                         // 0 flora / 1 fauna
+    int sp_pick = -1;                        // species combo selection
+    int sp_part_sel = -1;
+    int sp_add_prop = 0, sp_add_gene = 0, sp_add_verb = 0;
+    // per-part string buffers, parallel to sp_def.anatomy (rebuilt on resize)
+    struct SpPartBuf {
+        std::array<char, 64> name{}, slot{}, role{};
+        std::map<PropId, std::array<char, 64>> x_txt;   // text extras
+        int add_prop = 0;                               // extras add-combo selection
+    };
+    std::vector<SpPartBuf> sp_part_bufs;
+    std::map<PropId, std::array<char, 64>> sp_prop_txt;  // text props of draft
+    std::string sp_status;
 
 
     std::set<std::int64_t> c_avatar_knows;
@@ -1593,6 +1631,16 @@ struct Viewer {
 
 
     void ui_word_editor() ;
+
+
+
+    // ---- Species Studio ------------------------------------------------------
+    // build_* runs under the world lock (viewer_core poll_world); ui_* on the
+    // UI thread renders from caches only.
+    void build_species_studio() ;
+
+
+    void ui_species_studio() ;
 
 
 

@@ -91,6 +91,7 @@ namespace simlab_viewer {
             ImGui::Checkbox("Field journal (chronicle)", &show_journal);
             ImGui::Checkbox("Chronicle & Rosetta codex", &show_codex);
             ImGui::Checkbox("Sprite atlas", &show_atlas);
+            ImGui::Checkbox("Species Studio", &show_species_studio);
             ImGui::Checkbox("Performance stats", &show_perf);
             ImGui::Separator();
             if (ImGui::MenuItem(view3d ? "2D top-down view" : "3D voxel view", "V")) toggle_view3d();
@@ -1381,6 +1382,416 @@ namespace simlab_viewer {
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
+        }
+        ImGui::End();
+    }
+
+
+    // ---- Species Studio -------------------------------------------------------
+    // Anatomy-map species editor. Everything here edits a viewer-side draft;
+    // the World registry is only touched inside post()ed commands on the sim
+    // thread (define_species + spawn pack), so determinism and the world
+    // lock discipline are preserved.
+
+    void Viewer::build_species_studio() {
+        sp_cache_tick = c_tick;
+        sp_species_names.clear(); sp_mat_names.clear();
+        sp_prop_names.clear(); sp_prop_genable.clear(); sp_prop_defs.clear();
+        sp_defs.clear();
+        sp_props_reg = w.props; sp_mat_reg = w.materials;
+        for (const SpeciesDef& d : w.species.defs()) {
+            sp_defs.push_back(d);
+            sp_species_names.push_back(d.name);
+        }
+        for (const MaterialDef& m : w.materials.defs())
+            sp_mat_names.push_back(m.name);
+        const std::size_t np = w.props.defs().size() + 1;   // PropId == index
+        sp_prop_names.assign(np, "?");
+        sp_prop_genable.assign(np, 0);
+        sp_prop_defs.assign(np, PropertyDef{});
+        for (const PropertyDef& pd : w.props.defs()) {
+            sp_prop_names[pd.id] = pd.name;
+            sp_prop_defs[pd.id] = pd;
+            sp_prop_genable[pd.id] =
+                (pd.type == ValType::Integer || pd.type == ValType::Fixed) ? 1 : 0;
+        }
+    }
+
+    namespace {
+    // Combo that also keeps an out-of-vocabulary current value selectable —
+    // part slots/roles are open strings in the format but only engine-known
+    // ones drive anatomy_function, so the palette lists them first.
+    void combo_or_current(const char* label, const char* const* items, int n,
+                          std::string& cur, float width = 120.f) {
+        std::vector<std::string> opts(items, items + n);
+        int sel = -1;
+        for (int i = 0; i < n; ++i) if (cur == items[i]) { sel = i; break; }
+        if (sel < 0 && !cur.empty()) { opts.push_back(cur); sel = n; }
+        std::vector<const char*> ptrs;
+        for (const std::string& s : opts) ptrs.push_back(s.c_str());
+        ImGui::SetNextItemWidth(width);
+        if (ImGui::Combo(label, &sel, ptrs.data(), static_cast<int>(ptrs.size())))
+            cur = opts[sel];
+    }
+    }
+
+    void Viewer::ui_species_studio() {
+        if (!show_species_studio) return;
+        ImGui::SetNextWindowSize(ImVec2(560, float(std::max(320, win_h - 80))), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("Species Studio", &show_species_studio)) { ImGui::End(); return; }
+
+        // ---- helpers bound to the draft -------------------------------------
+        auto sync_prop_txt = [&](const PropertyBag& bag,
+                                 std::map<PropId, std::array<char,64>>& bufs) {
+            for (auto& [pid, v] : bag.entries)
+                if (v.type == ValType::Text) {
+                    auto& b = bufs[pid];
+                    if (std::strncmp(b.data(), v.s.c_str(), b.size()) != 0)
+                        std::snprintf(b.data(), b.size(), "%s", v.s.c_str());
+                }
+        };
+        // type-aware editor for one PropertyBag; `tag` seeds ImGui ids,
+        // `add_sel` is this bag's own add-prop combo selection
+        auto edit_bag = [&](PropertyBag& bag,
+                            std::map<PropId, std::array<char,64>>& bufs,
+                            const char* tag, int& add_sel) {
+            for (std::size_t i = 0; i < bag.entries.size(); ++i) {
+                auto& [pid, v] = bag.entries[i];
+                if (pid >= sp_prop_defs.size()) continue;
+                const PropertyDef& pd = sp_prop_defs[pid];
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TextUnformatted(pd.name.c_str());
+                ImGui::SameLine(150);
+                switch (v.type) {
+                    case ValType::Integer:
+                    case ValType::Fixed:
+                        ImGui::SetNextItemWidth(120);
+                        ImGui::InputScalar("##v", ImGuiDataType_S64, &v.i); break;
+                    case ValType::Boolean:
+                        ImGui::Checkbox("##v", &v.b); break;
+                    case ValType::Ref:
+                        ImGui::SetNextItemWidth(120);
+                        ImGui::InputScalar("##v", ImGuiDataType_U64,
+                                           reinterpret_cast<unsigned long long*>(&v.target)); break;
+                    case ValType::Text: {
+                        auto& b = bufs[pid];
+                        ImGui::SetNextItemWidth(160);
+                        if (ImGui::InputText("##v", b.data(), b.size())) v.s = b.data();
+                        break;
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) {
+                    bag.erase(pid); bufs.erase(pid);
+                    ImGui::PopID();
+                    break;   // entries shifted — re-render next frame
+                }
+                ImGui::PopID();
+            }
+            // add-prop row
+            ImGui::PushID(tag);
+            ImGui::SetNextItemWidth(160);
+            if (ImGui::BeginCombo("##addp", add_sel ? sp_prop_names[add_sel].c_str() : "add prop...")) {
+                for (std::size_t pid = 1; pid < sp_prop_names.size(); ++pid) {
+                    if (bag.get(static_cast<PropId>(pid))) continue;
+                    if (ImGui::Selectable(sp_prop_names[pid].c_str(),
+                                          add_sel == static_cast<int>(pid)))
+                        add_sel = static_cast<int>(pid);
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("add") && add_sel > 0 &&
+                add_sel < static_cast<int>(sp_prop_names.size()) &&
+                !bag.get(static_cast<PropId>(add_sel))) {
+                const PropertyDef& pd = sp_prop_defs[add_sel];
+                Value v;
+                switch (pd.type) {
+                    case ValType::Integer: v = Value::integer(0); break;
+                    case ValType::Fixed:   v = Value::fixed(0); break;
+                    case ValType::Boolean: v = Value::boolean(false); break;
+                    case ValType::Text:    v = Value::text(""); break;
+                    case ValType::Ref:     v = Value::ref(0); break;
+                }
+                bag.set(static_cast<PropId>(add_sel), v);
+            }
+            ImGui::PopID();
+        };
+
+        // ---- identity --------------------------------------------------------
+        if (ImGui::BeginCombo("species", sp_pick >= 0 ? sp_species_names[sp_pick].c_str() : "(new species)")) {
+            if (ImGui::Selectable("(new species)", sp_pick < 0)) { sp_pick = -1; sp_is_new = true; }
+            for (std::size_t i = 0; i < sp_species_names.size(); ++i)
+                if (ImGui::Selectable(sp_species_names[i].c_str(), sp_pick == static_cast<int>(i))) {
+                    sp_pick = static_cast<int>(i);
+                    const SpeciesDef& src = sp_defs[i];
+                    sp_def = src;
+                    sp_is_new = false;
+                    std::snprintf(sp_name_buf, sizeof sp_name_buf, "%s", src.name.c_str());
+                    sp_kind = src.fauna ? 1 : 0;
+                    sp_part_sel = -1;
+                    sp_part_bufs.assign(src.anatomy.size(), SpPartBuf{});
+                    for (std::size_t p = 0; p < src.anatomy.size(); ++p) {
+                        std::snprintf(sp_part_bufs[p].name.data(), 64, "%s", src.anatomy[p].name.c_str());
+                        std::snprintf(sp_part_bufs[p].slot.data(), 64, "%s", src.anatomy[p].slot.c_str());
+                        std::snprintf(sp_part_bufs[p].role.data(), 64, "%s", src.anatomy[p].role.c_str());
+                        sync_prop_txt(src.anatomy[p].extra, sp_part_bufs[p].x_txt);
+                    }
+                    sync_prop_txt(sp_def.props, sp_prop_txt);
+                }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%s)", sp_is_new ? "unsaved draft" : "editing a copy — world unchanged until Register");
+
+        ImGui::SetNextItemWidth(200);
+        if (ImGui::InputText("name", sp_name_buf, sizeof sp_name_buf)) {
+            // single-token names only (the line format cannot express spaces)
+            sp_name_buf[std::strcspn(sp_name_buf, " \t")] = 0;
+            sp_def.name = sp_name_buf;
+        }
+        ImGui::SameLine();
+        const char* kKinds[] = {"flora", "fauna"};
+        if (ImGui::Combo("kind", &sp_kind, kKinds, 2)) sp_def.fauna = sp_kind == 1;
+        ImGui::SameLine();
+        // material: combo index -> MaterialId (id == index+1)
+        {
+            int midx = sp_def.material ? static_cast<int>(sp_def.material) - 1 : -1;
+            std::vector<std::string> opts = {"(none)"};
+            opts.insert(opts.end(), sp_mat_names.begin(), sp_mat_names.end());
+            std::vector<const char*> ptrs;
+            for (const std::string& s : opts) ptrs.push_back(s.c_str());
+            ImGui::SetNextItemWidth(140);
+            if (ImGui::Combo("material", &midx, ptrs.data(), (int)ptrs.size()))
+                sp_def.material = midx <= 0 ? kNoMaterial : static_cast<MaterialId>(midx);
+        }
+        ImGui::SetNextItemWidth(120);
+        long long dens = sp_def.density;
+        if (ImGui::InputScalar("density", ImGuiDataType_S64, &dens))
+            sp_def.density = std::clamp<std::int64_t>(dens, 0, 10000);
+
+        if (ImGui::CollapsingHeader("Habitat conditions", ImGuiTreeNodeFlags_DefaultOpen)) {
+            for (std::size_t i = 0; i < sp_def.conditions.size(); ++i) {
+                FormationCondition& c = sp_def.conditions[i];
+                ImGui::PushID(static_cast<int>(i));
+                static const char* kFields[] = {"elevation","moisture","temperature","slope",
+                    "near_water","fault","vegetation","water_table","placer_site"};
+                combo_or_current("##field", kFields, 9, c.field, 110);
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(80);
+                ImGui::InputScalar("lo", ImGuiDataType_S64, &c.lo);
+                ImGui::SameLine(); ImGui::SetNextItemWidth(80);
+                ImGui::InputScalar("hi", ImGuiDataType_S64, &c.hi);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) { sp_def.conditions.erase(sp_def.conditions.begin() + i); ImGui::PopID(); break; }
+                ImGui::PopID();
+            }
+            if (ImGui::SmallButton("+ condition")) {
+                FormationCondition c; c.field = "temperature"; c.lo = 0; c.hi = 1000;
+                sp_def.conditions.push_back(c);
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Body props", ImGuiTreeNodeFlags_DefaultOpen)) {
+            edit_bag(sp_def.props, sp_prop_txt, "props", sp_add_prop);
+        }
+
+        if (ImGui::CollapsingHeader("Genes (heritable loci)")) {
+            for (std::size_t i = 0; i < sp_def.genes.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                const char* nm = sp_def.genes[i] < sp_prop_names.size() ?
+                                 sp_prop_names[sp_def.genes[i]].c_str() : "?";
+                ImGui::TextUnformatted(nm); ImGui::SameLine();
+                if (ImGui::SmallButton("x")) { sp_def.genes.erase(sp_def.genes.begin() + i); ImGui::PopID(); --i; continue; }
+                ImGui::PopID();
+            }
+            ImGui::SetNextItemWidth(160);
+            if (ImGui::BeginCombo("##addg", sp_add_gene ? sp_prop_names[sp_add_gene].c_str() : "add gene...")) {
+                for (std::size_t pid = 1; pid < sp_prop_names.size(); ++pid)
+                    if (sp_prop_genable[pid] &&
+                        std::find(sp_def.genes.begin(), sp_def.genes.end(),
+                                  static_cast<PropId>(pid)) == sp_def.genes.end() &&
+                        ImGui::Selectable(sp_prop_names[pid].c_str(),
+                                          sp_add_gene == static_cast<int>(pid)))
+                        sp_add_gene = static_cast<int>(pid);
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("add") && sp_add_gene > 0) {
+                sp_def.genes.push_back(static_cast<PropId>(sp_add_gene));
+                std::sort(sp_def.genes.begin(), sp_def.genes.end());
+            }
+        }
+
+        // ---- anatomy ----------------------------------------------------------
+        if (ImGui::CollapsingHeader("Anatomy (body plan)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (sp_def.anatomy.size() != sp_part_bufs.size()) {
+                sp_part_bufs.assign(sp_def.anatomy.size(), SpPartBuf{});
+                for (std::size_t p = 0; p < sp_def.anatomy.size(); ++p) {
+                    std::snprintf(sp_part_bufs[p].name.data(), 64, "%s", sp_def.anatomy[p].name.c_str());
+                    std::snprintf(sp_part_bufs[p].slot.data(), 64, "%s", sp_def.anatomy[p].slot.c_str());
+                    std::snprintf(sp_part_bufs[p].role.data(), 64, "%s", sp_def.anatomy[p].role.c_str());
+                    sync_prop_txt(sp_def.anatomy[p].extra, sp_part_bufs[p].x_txt);
+                }
+            }
+            static const char* kSlots[] = {"head","torso","arm_l","arm_r","leg_l","leg_r","kidney"};
+            static const char* kRoles[] = {"eye","heart","lung","arm","leg","brain","kidney",
+                                           "bladder","bowel","torso","head"};
+            for (std::size_t i = 0; i < sp_def.anatomy.size(); ++i) {
+                PartSpec& ps = sp_def.anatomy[i];
+                SpPartBuf& bf = sp_part_bufs[i];
+                ImGui::PushID(static_cast<int>(i));
+                const bool sel = sp_part_sel == static_cast<int>(i);
+                char label[256];
+                std::snprintf(label, sizeof label, "%s  (%s/%s)",
+                              bf.name[0] ? bf.name.data() : "part", bf.slot.data(), bf.role.data());
+                if (ImGui::Selectable(label, sel)) sp_part_sel = sel ? -1 : static_cast<int>(i);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) {
+                    sp_def.anatomy.erase(sp_def.anatomy.begin() + i);
+                    sp_part_bufs.erase(sp_part_bufs.begin() + i);
+                    if (sp_part_sel == static_cast<int>(i)) sp_part_sel = -1;
+                    ImGui::PopID(); --i; continue;
+                }
+                if (sel) {
+                    ImGui::Indent(14);
+                    ImGui::SetNextItemWidth(140);
+                    if (ImGui::InputText("name", bf.name.data(), bf.name.size()))
+                        ps.name = bf.name.data();
+                    ImGui::SameLine();
+                    {
+                        int midx = ps.material ? static_cast<int>(ps.material) - 1 : -1;
+                        std::vector<std::string> opts = {"(none)"};
+                        opts.insert(opts.end(), sp_mat_names.begin(), sp_mat_names.end());
+                        std::vector<const char*> ptrs;
+                        for (const std::string& s : opts) ptrs.push_back(s.c_str());
+                        ImGui::SetNextItemWidth(120);
+                        if (ImGui::Combo("mat", &midx, ptrs.data(), (int)ptrs.size()))
+                            ps.material = midx <= 0 ? kNoMaterial : static_cast<MaterialId>(midx);
+                    }
+                    combo_or_current("slot", kSlots, 7, ps.slot);
+                    ImGui::SameLine();
+                    combo_or_current("role", kRoles, 11, ps.role);
+                    ImGui::SetNextItemWidth(90);
+                    ImGui::InputScalar("vital", ImGuiDataType_S64, &ps.vital);
+                    ImGui::SameLine(); ImGui::SetNextItemWidth(90);
+                    ImGui::InputScalar("size", ImGuiDataType_S64, &ps.size);
+                    ImGui::TextDisabled("organ props:");
+                    edit_bag(ps.extra, bf.x_txt, "x", bf.add_prop);
+                    ImGui::Unindent(14);
+                }
+                ImGui::PopID();
+            }
+            if (ImGui::SmallButton("+ body part")) {
+                PartSpec ps;
+                std::snprintf(sp_part_bufs.emplace_back().name.data(), 64, "part_%zu",
+                              sp_def.anatomy.size());
+                ps.name = sp_part_bufs.back().name.data();
+                ps.slot = "torso"; ps.role = "torso"; ps.size = 200;
+                ps.material = sp_def.material;   // inherit body material by default
+                sp_def.anatomy.push_back(ps);
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Innate instincts")) {
+            static const char* kVerbs[] = {
+                "move","rest","consume","reproduce","strike","share","gather","craft",
+                "communicate","trade","steal","wield","unwield","build","plant","sow",
+                "harvest","dig","carve","engrave","consecrate","perform_ritual",
+                "combine","disassemble","assemble","process","treat","heal","read",
+                "write","join","leave","board","adjudicate","diplomatic_parley",
+                "tribute","repay","gift","heat","impact","irrigate","take","drop",
+                "withdraw"};
+            for (std::size_t i = 0; i < sp_def.innate.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TextUnformatted(sp_def.innate[i].c_str()); ImGui::SameLine();
+                if (ImGui::SmallButton("x")) { sp_def.innate.erase(sp_def.innate.begin() + i); ImGui::PopID(); --i; continue; }
+                ImGui::PopID();
+            }
+            ImGui::SetNextItemWidth(160);
+            if (ImGui::BeginCombo("##addv", sp_add_verb ? kVerbs[sp_add_verb] : "add verb...")) {
+                for (int i = 0; i < int(sizeof(kVerbs) / sizeof(kVerbs[0])); ++i)
+                    if (ImGui::Selectable(kVerbs[i], sp_add_verb == i)) sp_add_verb = i;
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("add") && sp_add_verb > 0)
+                sp_def.innate.push_back(kVerbs[sp_add_verb]);
+        }
+
+        ImGui::Separator();
+        // ---- actions -----------------------------------------------------------
+        if (ImGui::Button("Register in world + spawn pack")) {
+            SpeciesDef d = sp_def;
+            d.name = sp_name_buf;
+            d.fauna = sp_kind == 1;
+            post([this, d] {
+                const std::uint32_t sid = w.define_species(d);
+                if (sid == 0) { sp_status = "register rejected (empty name?)"; return; }
+                sp_cache_tick = ~0ull;   // force name-cache rebuild
+                const SpeciesDef* sp = w.species.find(sid);
+                if (!sp) { sp_status = "register: def vanished"; return; }
+                // spawn a small pack near the camera, on dry land if possible
+                const TerrainGrid& t = w.terrain;
+                Vec2 q{static_cast<std::int32_t>(cam.cx), static_cast<std::int32_t>(cam.cy)};
+                if (t.cell > 0 && t.contains(q) && t.is_water(q)) {
+                    bool found = false;
+                    for (int r = 1; r <= 6 && !found; ++r)
+                        for (int k = 0; k < 8 * r && !found; ++k) {
+                            const Vec2 c = god_ring(q, k, t.cell, r);
+                            if (t.contains(c) && !t.is_water(c)) { q = c; found = true; }
+                        }
+                }
+                int made = 0;
+                for (int k = 0; k < 4; ++k) {
+                    Vec2 qp{q.x + k * 6, q.y + (k % 2) * 6};
+                    PropertyBag pb = sp->props;
+                    const EntityId id = w.create_entity(sp->name, sp->material, qp, pb);
+                    if (id == kNoEntity) continue;
+                    Entity* e = w.find(id);
+                    for (PropId g : sp->genes) {
+                        const PropertyDef* pd = w.props.find(g);
+                        if (!pd) continue;
+                        const Value* cur = e->prop(w, g);
+                        std::int64_t v = cur ? cur->i : 0;
+                        if (pd->has_range) v = std::clamp(v, pd->lo, pd->hi);
+                        e->genome.set(g, v); e->props.set(g, Value::integer(v));
+                    }
+                    w.build_anatomy(id);
+                    ++made;
+                }
+                sp_status = "registered '" + d.name + "' (id " + std::to_string(sid) +
+                           "), spawned " + std::to_string(made) + " near camera";
+                status_msg = sp_status;
+            });
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Export .txt")) {
+            SpeciesDef d = sp_def;
+            d.name = sp_name_buf; d.fauna = sp_kind == 1;
+            std::string txt = species_def_to_text(d, sp_props_reg, sp_mat_reg);
+            if (txt.empty()) { sp_status = "not exportable (check name/material/values)"; }
+            else {
+                const std::string dir = data_dir + "/user_species";
+                std::error_code ec;
+                std::filesystem::create_directories(dir, ec);
+                const std::string path = dir + "/" + d.name + ".txt";
+                std::ofstream f(path, std::ios::trunc);
+                if (f) { f << txt; sp_status = "wrote " + path; }
+                else sp_status = "cannot write " + path;
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Preview")) show_species_preview = !show_species_preview;
+        if (!sp_status.empty()) { ImGui::SameLine(); ImGui::TextDisabled("%s", sp_status.c_str()); }
+        if (show_species_preview) {
+            SpeciesDef d = sp_def;
+            d.name = sp_name_buf; d.fauna = sp_kind == 1;
+            sp_preview = species_def_to_text(d, sp_props_reg, sp_mat_reg);
+            if (sp_preview.empty()) sp_preview = "(not exportable)";
+            ImGui::InputTextMultiline("##preview", sp_preview.data(),
+                                      static_cast<int>(sp_preview.size() + 1),
+                                      ImVec2(-1, 160), ImGuiInputTextFlags_ReadOnly);
         }
         ImGui::End();
     }

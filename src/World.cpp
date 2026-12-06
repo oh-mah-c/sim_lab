@@ -12,6 +12,7 @@
 #include <sstream>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 
 namespace simlab {
 
@@ -126,6 +127,39 @@ bool World::load_content(const std::string& data_dir, std::string* err) {
     InfluxRegistry tin;
     const std::string inf_path = data_dir + "/influx.txt";
     if (ok && file_exists(inf_path)) ok = tin.load_file(inf_path, tp, tm, &e);
+    // User/emergent species overlay: same line format as species.txt,
+    // merged after the base registry so ids stay deterministic.
+    // Sources, in order: user_species.txt then every *.txt inside
+    // user_species/ sorted by filename — deterministic registry order.
+    auto merge_user_species = [&](const std::string& path) -> bool {
+        SpeciesRegistry tu;
+        if (!tu.load_file(path, tp, tm, &e)) return false;
+        for (const SpeciesDef& d : tu.defs()) {
+            SpeciesDef c = d;
+            c.provenance = path;
+            if (tsp.add(c) == 0) {
+                e = "user_species: duplicate species '" + d.name + "'";
+                return false;
+            }
+        }
+        return true;
+    };
+    const std::string usp_path = data_dir + "/user_species.txt";
+    if (ok && file_exists(usp_path)) ok = merge_user_species(usp_path);
+    const std::string usp_dir = data_dir + "/user_species";
+    if (ok) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(usp_dir, ec)) {
+            std::vector<std::string> ufiles;
+            for (const auto& de :
+                 std::filesystem::directory_iterator(usp_dir, ec))
+                if (de.is_regular_file() && de.path().extension() == ".txt")
+                    ufiles.push_back(de.path().string());
+            std::sort(ufiles.begin(), ufiles.end());
+            for (const std::string& f : ufiles)
+                if (!merge_user_species(f)) { ok = false; break; }
+        }
+    }
     if (!ok) {
         if (err) *err = e;
         content_error = e;
@@ -136,6 +170,30 @@ bool World::load_content(const std::string& data_dir, std::string* err) {
     influx = std::move(tin);
     content_error.clear();
     return true;
+}
+
+bool World::load_user_species(const std::string& path, std::string* err) {
+    SpeciesRegistry tmp;
+    if (!tmp.load_file(path, props, materials, err)) return false;
+    // validate every name BEFORE mutating: a late duplicate must not
+    // leave a half-merged overlay behind
+    for (const SpeciesDef& d : tmp.defs())
+        if (species.find_name(d.name)) {
+            if (err) *err = "user species: '" + d.name + "' already exists";
+            return false;
+        }
+    for (const SpeciesDef& d : tmp.defs()) {
+        SpeciesDef c = d;
+        if (species.add(c) == 0) {           // unreachable after pre-check
+            if (err) *err = "user species: invalid '" + d.name + "'";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::uint32_t World::define_species(const SpeciesDef& def) {
+    return species.mut().upsert(def);
 }
 
 // Phase 10 anatomy: spawn a species body plan as contained part_of

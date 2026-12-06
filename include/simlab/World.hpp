@@ -61,6 +61,17 @@ public:
 
     // ---- content loading (data-driven: no engine change needed) ----
     bool load_content(const std::string& data_dir, std::string* err = nullptr);
+    // Merge additional species defs from ONE species.txt-format file into
+    // the live registry (copy-on-write detach — clones keep the old set).
+    // Call BEFORE worldgen to include them in generation; afterwards they
+    // are spawnable by name via SpawnSpec/WorldGen paths. All-or-nothing:
+    // a duplicate name or parse error adds nothing. load_content()
+    // auto-merges <data_dir>/user_species.txt when present.
+    bool load_user_species(const std::string& path, std::string* err = nullptr);
+    // Insert-or-replace one species def by name (editor path — the id is
+    // kept stable across edits). Copy-on-write: other worlds/clones keep
+    // the old registry. Returns the species id, 0 on invalid def.
+    std::uint32_t define_species(const SpeciesDef& def);
 
     // ---- entities ----
     // Phase 10 anatomy: if `kind_name` resolves to a species with a body

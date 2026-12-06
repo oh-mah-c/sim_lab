@@ -1524,3 +1524,26 @@ array, fast/anchor plasticity and WM1/WM2 are gone.
   `third_party/models/qwen2.5-1.5b-instruct-q4_k_m.gguf`.
 - Build APK: `cd android && ANDROID_HOME=~/android-sdk ./gradlew
   assembleDebug` -> `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## Species Studio / user-species overlay
+
+- `data/species.txt` stays the base layer; user species live in
+  `<data_dir>/user_species.txt` plus every `*.txt` in
+  `<data_dir>/user_species/` (merged in sorted-filename order at
+  `load_content`, ids appended deterministically after base defs).
+- `species_def_to_text(def, props, materials)` (Species.cpp) serializes a
+  SpeciesDef back to the species.txt line format — the editor's export and
+  round-trip path. Returns "" for anything the format can't express
+  (keyword-colliding prop names, multi-word text, non-Text/Integer
+  body_part extras, out-of-range values) — callers treat "" as
+  not-exportable, never as empty.
+- `World::define_species(def)` = insert-or-replace by name via
+  `SpeciesRegistry::upsert` (id stable across edits); COW keeps clones on
+  the old registry. `World::load_user_species(path)` merges a whole file
+  all-or-nothing (rejects duplicates).
+- Viewer: View popup -> "Species Studio". Edits a viewer-side
+  `SpeciesDef` draft only; "Register in world + spawn pack" posts
+  `define_species` + `create_entity`/`build_anatomy` on the sim thread;
+  "Export .txt" writes `user_species/<name>.txt` for the NEXT load.
+  Registry snapshots for pickers are rebuilt under the world lock in
+  `build_species_studio` (poll_world), never read live on the UI thread.

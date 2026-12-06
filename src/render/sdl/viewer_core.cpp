@@ -1230,6 +1230,7 @@ namespace simlab_viewer {
                     }
                 }
                 if (show_inspector && (frames % 10 == 1 || insp.id != selected)) build_inspector();
+                if (show_species_studio && (frames % 600 == 1 || sp_cache_tick != c_tick)) build_species_studio();
                 if (show_codex && (frames % 60 == 1 || c_codex.empty())) build_codex();
                 const std::uint64_t key = (c_tick / 240) * 16 + std::uint64_t(lens);
                 if (!globe && !is_planet() && (key != ground_key || !ground)) { build_ground(); ground_key = key; }
@@ -1300,6 +1301,7 @@ namespace simlab_viewer {
                 }
             }
             ui_inspector(); ui_player(); ui_journal(); ui_successor(); ui_toast(); ui_ticker();
+            ui_species_studio();
             if (!show_journal) ui_word_editor();
         }
         if (!in_menu) {
