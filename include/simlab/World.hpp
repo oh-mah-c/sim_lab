@@ -567,6 +567,24 @@ private:
     // lazily when an enclosure spawns/moves/dies (cover_dirty_).
     bool cover_dirty_ = true;
     std::int64_t cover_sig_ = -1;   // alive-enclosure signature -> rebuild
+    // detonation_drift candidate cache: {id, flamm, stab, dens, sharp}.
+    // Membership changes only on entity spawn (entities are append-only,
+    // dead stay in the vector and are re-checked per sub-tick) and on
+    // World::load — both covered by keying the cache on entities.size().
+    // Entity::material is fixed at creation and MaterialDef props are
+    // immutable after add(), so the snapshot never goes stale otherwise.
+    struct DetCand { EntityId id; std::int64_t flamm, stab, dens, sharp; };
+    std::vector<DetCand> det_cands_;
+    std::size_t det_cands_size_ = static_cast<std::size_t>(-1);
+    // ecology_tick candidate caches: death_drops / sprout_target are
+    // written only inside SpawnSpec at entity creation — never mutated
+    // afterwards — so carrier membership changes only on spawn (entities
+    // are append-only). Rebuilt when entities.size() changes; the per-tick
+    // loops still re-check alive/done and read live prop values, keeping
+    // batched advance_ticks bit-identical to the old full scans.
+    std::vector<EntityId> eco_drop_ids_;
+    std::vector<EntityId> eco_sprout_ids_;
+    std::size_t eco_scan_size_ = static_cast<std::size_t>(-1);
     std::set<std::uint64_t> cover_cells_;
     void refresh_field_cells();
     void rebuild_cover_cells();

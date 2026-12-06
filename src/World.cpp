@@ -4849,6 +4849,30 @@ void World::ecology_tick(std::int64_t n) {
     if (!do_drops && !do_sprout && influx.defs().empty() && !range_maybe &&
         !husb_maybe) return;
 
+    // Carrier caches: death_drops / sprout_target props are spawn-stable
+    // (written only in SpawnSpec, never mutated), so the sets below are
+    // rebuilt only when the entity count changes. Per-tick loops re-check
+    // alive/done and re-read live values — identical outcomes, O(carriers)
+    // instead of O(entities) per advance.
+    if (eco_scan_size_ != entities.size()) {
+        eco_drop_ids_.clear();
+        eco_sprout_ids_.clear();
+        for (const auto& ep : entities) {
+            const Entity& e = *ep;
+            if (do_drops) {
+                const Value* v = prop_of(e, p_drops);
+                if (v && v->type == ValType::Text && !v->s.empty())
+                    eco_drop_ids_.push_back(e.id);
+            }
+            if (do_sprout) {
+                const Value* tv = prop_of(e, p_sprout_target);
+                if (tv && tv->type == ValType::Text && !tv->s.empty())
+                    eco_sprout_ids_.push_back(e.id);
+            }
+        }
+        eco_scan_size_ = entities.size();
+    }
+
     const std::uint64_t now = clock_.tick();
     const std::uint64_t from = now - static_cast<std::uint64_t>(n) + 1;
     CausalEvent ev;
@@ -4865,7 +4889,9 @@ void World::ecology_tick(std::int64_t n) {
     // kind (`sprout_target`) and material (`sprout_material`) and carry
     // `sprout_since` = this tick — germination credit is purely elapsed time.
     if (do_drops) {
-        for (const auto& ep : entities) {
+        for (const EntityId did : eco_drop_ids_) {
+            Entity* ep = find(did);
+            if (!ep) continue;
             Entity& e = *ep;
             if (e.alive) continue;
             const Value* v = prop_of(e, p_drops);
@@ -4926,7 +4952,9 @@ void World::ecology_tick(std::int64_t n) {
         const PropId p_sprout_moist = pid("sprout_moisture_min");
         const PropId p_sprout_tmin = pid("sprout_temp_min");
         const PropId p_sprout_tmax = pid("sprout_temp_max");
-        for (auto& ep : entities) {
+        for (const EntityId sid : eco_sprout_ids_) {
+            Entity* ep = find(sid);
+            if (!ep) continue;
             Entity& e = *ep;
             if (!e.alive) continue;
             const Value* tv = prop_of(e, p_sprout_target);
@@ -4992,7 +5020,10 @@ void World::ecology_tick(std::int64_t n) {
         if (do_range) {
             struct Drifter { Entity* e; const SpeciesDef* sp; std::int64_t drive; };
             std::vector<Drifter> drifters;
-            std::map<std::string, const SpeciesDef*> spcache;
+            // interned kind pointer is process-wide stable — no string
+            // copy/hash per entity per tick.
+            std::map<const std::string*, const SpeciesDef*> spcache;
+            const PropId p_tame0 = pid("tameability");
             for (auto& ep : entities) {
                 Entity& e = *ep;
                 if (!e.alive) continue;
@@ -5000,18 +5031,22 @@ void World::ecology_tick(std::int64_t n) {
                     p_mig != kNoProp ? prop_int(e, p_mig, 0) : 0;
                 const std::int64_t terr =
                     p_terr != kNoProp ? prop_int(e, p_terr, 0) : 0;
-                const std::string kn = e.kind_name.str();
+                // cheap reject before the species lookup: only ranged
+                // animals, or tameable ones that may follow a bond, can
+                // ever become drifters.
+                const bool tame_cand = mig <= 0 && terr <= 0;
+                if (tame_cand &&
+                    (p_tame0 == kNoProp || prop_int(e, p_tame0, 0) <= 0))
+                    continue;
+                const std::string* kn = e.kind_name.interned();
                 auto ci = spcache.find(kn);
                 if (ci == spcache.end())
-                    ci = spcache.emplace(kn, species.find_name(kn)).first;
+                    ci = spcache.emplace(kn, species.find_name(*kn)).first;
                 if (!ci->second) continue;
-                if (mig <= 0 && terr <= 0) {
+                if (tame_cand) {
                     // Phase 18: a tameable animal with no wild range still
                     // follows its bonded partner — the bond check is gated
                     // by tameability so plain wildlife never pays for it.
-                    const PropId p_tame0 = pid("tameability");
-                    if (p_tame0 == kNoProp ||
-                        prop_int(e, p_tame0, 0) <= 0) continue;
                     bool has_bond = false;
                     for (const Relation& rel : relations_of(e.id, "bonded")) {
                         const EntityId o = rel.a == e.id ? rel.b : rel.a;
@@ -5269,6 +5304,17 @@ void World::ecology_tick(std::int64_t n) {
             for (auto& ep : entities) {
                 Entity& e = *ep;
                 if (!e.alive) continue;
+                // cheap reject before the bonded-relation scan (which
+                // copies the entity's whole incident edge set): yields
+                // need milk_yield/wool_yield > 0, the watchdog needs
+                // scent_alert_radius > 0 — anything else does no work.
+                const std::int64_t y_milk = p_milk_y != kNoProp
+                    ? prop_int(e, p_milk_y, 0) : 0;
+                const std::int64_t y_wool = p_wool_y != kNoProp
+                    ? prop_int(e, p_wool_y, 0) : 0;
+                const std::int64_t y_alert = p_alert != kNoProp
+                    ? prop_int(e, p_alert, 0) : 0;
+                if (y_milk <= 0 && y_wool <= 0 && y_alert <= 0) continue;
                 EntityId partner = kNoEntity;
                 for (const Relation& rel : relations_of(e.id, "bonded")) {
                     const EntityId o = rel.a == e.id ? rel.b : rel.a;
@@ -6976,6 +7022,9 @@ bool World::load(const std::string& path, std::string* err) {
 
     // reset world truth (content registries stay — names must resolve)
     entities.clear(); index_.clear(); by_kind_.clear(); touched_.clear(); spatial.clear(); relations.clear(); social_.clear(); ledger.clear(); minds_.clear(); brains_.reset();
+    det_cands_.clear(); det_cands_size_ = static_cast<std::size_t>(-1);
+    eco_drop_ids_.clear(); eco_sprout_ids_.clear();
+    eco_scan_size_ = static_cast<std::size_t>(-1);
     rngs_.clear();
     gen_spawned_.clear();
     synthesized_.clear();
@@ -7851,6 +7900,30 @@ void World::language_tick(std::uint64_t now) {
     if (p_lang == kNoProp || p_ckey == kNoProp || p_pseed == kNoProp ||
         p_gseed == kNoProp)
         return;
+
+    // Cheap gate: every mutation below sits behind a living mind with
+    // vocal_capability >= 500 — tongue assignment, language-registry
+    // creation and coinage. A world where nobody can speak (or every
+    // speaker already has a tongue and nothing left to coin) makes the
+    // whole pass a no-op, so skip the entity index build entirely.
+    // state_hash-neutral: `any` would stay false and no ledger entry
+    // would be appended either way.
+    bool any_voice = false;
+    for (const auto& [vmid, vm] : minds_) {
+        const Entity* ve = find(vmid);
+        if (!ve || !ve->alive) continue;
+        if (p_vocal == kNoProp || prop_int(*ve, p_vocal, 0) < 500) continue;
+        const std::int64_t vlang = p_lang != kNoProp
+            ? prop_int(*ve, p_lang, 0) : 0;
+        if (vlang <= 0) { any_voice = true; break; }
+        for (const auto& [vdkey, vd] : vm.discoveries) {
+            if ((vd.status == DiscoveryStatus::Supported ||
+                 vd.status == DiscoveryStatus::Verified) &&
+                !vd.key.empty()) { any_voice = true; break; }
+        }
+        if (any_voice) break;
+    }
+    if (!any_voice) return;
 
     // Index existing language-world entities once per pass.
     std::map<std::string, EntityId> concepts;           // concept_key -> id
@@ -9538,27 +9611,31 @@ void World::detonation_drift(std::int64_t n) {
         p_integ == kNoProp) return;
 
     // Candidate set: alive entities whose MATERIAL could ever detonate.
-    // Rebuilt once per call — membership only changes on spawn/death, and
-    // both are rare relative to n; prop VALUES are re-read every tick.
-    struct Cand { EntityId id; std::int64_t flamm, stab, dens, sharp; };
-    std::vector<Cand> cands;
-    for (const auto& ep : entities) {
-        const Entity& e = *ep;
-        if (!e.alive || e.material == kNoMaterial) continue;
-        const MaterialDef* md = materials.find(e.material);
-        if (!md) continue;
-        auto mp = [&](PropId p, std::int64_t dflt) -> std::int64_t {
-            const auto it = p != kNoProp ? md->props.find(p) : md->props.end();
-            return (it != md->props.end() &&
-                    (it->second.type == ValType::Integer ||
-                     it->second.type == ValType::Fixed)) ? it->second.i : dflt;
-        };
-        const std::int64_t fl = mp(p_flamm, 0), st = mp(p_stab, 1000);
-        if (fl >= 600 && st < 300)
-            cands.push_back({e.id, fl, st, mp(p_dens, 1000000),
-                             mp(p_sharp, 0)});
+    // Cached across calls — membership only changes on spawn (entities
+    // are append-only; the per-sub-tick loop re-checks alive/contained)
+    // and World::load, both covered by the entities.size() key. Prop
+    // VALUES are re-read every tick.
+    if (det_cands_size_ != entities.size()) {
+        det_cands_.clear();
+        for (const auto& ep : entities) {
+            const Entity& e = *ep;
+            if (!e.alive || e.material == kNoMaterial) continue;
+            const MaterialDef* md = materials.find(e.material);
+            if (!md) continue;
+            auto mp = [&](PropId p, std::int64_t dflt) -> std::int64_t {
+                const auto it = p != kNoProp ? md->props.find(p) : md->props.end();
+                return (it != md->props.end() &&
+                        (it->second.type == ValType::Integer ||
+                         it->second.type == ValType::Fixed)) ? it->second.i : dflt;
+            };
+            const std::int64_t fl = mp(p_flamm, 0), st = mp(p_stab, 1000);
+            if (fl >= 600 && st < 300)
+                det_cands_.push_back({e.id, fl, st, mp(p_dens, 1000000),
+                                      mp(p_sharp, 0)});
+        }
+        det_cands_size_ = entities.size();
     }
-    if (cands.empty()) return;
+    if (det_cands_.empty()) return;
 
     const std::uint64_t now0 = clock_.tick();
     const std::uint64_t t0 = now0 >= static_cast<std::uint64_t>(n)
@@ -9574,7 +9651,7 @@ void World::detonation_drift(std::int64_t n) {
         ev.tick = now;
         ev.action = "detonation";
         ev.applied_laws.push_back(4);                    // physics.heat
-        for (const Cand& c : cands) {
+        for (const DetCand& c : det_cands_) {
             const Entity* src = find(c.id);
             if (!src || !src->alive) continue;
             if (lawutil::is_contained(*this, *src, p_contained)) continue;

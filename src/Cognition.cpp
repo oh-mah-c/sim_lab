@@ -480,8 +480,8 @@ void upsert_memory_g(const World& w, AgentMind& mind, EntityId eid,
 
 // sight radius of `e` — the honest perception bound for generalization.
 std::int64_t sight_radius_of(const World& w, const Entity& e) {
-    const PropertyDef* d = w.props.find_name("sight_range");
-    std::int64_t r = d ? w.prop_int(e, d->id, 256) : 256;
+    const PropId d = SIMLAB_PID(w.props, "sight_range");
+    std::int64_t r = d != kNoProp ? w.prop_int(e, d, 256) : 256;
     // Phase 10: lost eyes blind proportionally; blood_volume < 600 dims
     // vision (hypotension). Non-anatomical entities unaffected (1000).
     r = r * w.anatomy_function(e.id, "eye") / 1000;
@@ -648,8 +648,7 @@ std::int64_t compulsion_bonus(const AgentMind& mind, const std::string& action) 
 std::int64_t bond_bonus(const World& w, const AgentMind& mind,
                         const InteractionContext& c) {
     std::int64_t bonus = 0;
-    const PropertyDef* cdl_d = w.props.find_name("corpse_decay_level");
-    const PropId cdl_id = cdl_d ? cdl_d->id : kNoProp;
+    const PropId cdl_id = SIMLAB_PID(w.props, "corpse_decay_level");
     for (EntityId t : c.targets) {
         const auto it = mind.memory.find(t);
         if (it == mind.memory.end()) continue;
@@ -689,9 +688,10 @@ std::int64_t bonded_distress(const World& w, const AgentMind& mind,
     if (g.stability >= 9000 && g.emotional_charge >= 800)
         d = std::max(d, static_cast<std::int64_t>(600));  // imprint = dependent
     const auto pv = [&](const char* name) -> const Value* {
-        const PropertyDef* pd = w.props.find_name(name);
-        if (!pd) return nullptr;
-        const auto pi = it->second.props.find(pd->id);
+        static thread_local LitPidCache pvc_;
+        const PropId pd = pvc_.get(w.props, name);
+        if (pd == kNoProp) return nullptr;
+        const auto pi = it->second.props.find(pd);
         return pi == it->second.props.end() ? nullptr : &pi->second;
     };
     if (const Value* q = pv("quantity"))
@@ -704,8 +704,15 @@ std::int64_t bonded_distress(const World& w, const AgentMind& mind,
     // hemorrhage sign — memory snapshots carry material + position, both
     // legitimately perceivable. No private prop is read.
     {
-        const MaterialId blood = w.materials.find_name("blood")
-            ? w.materials.find_name("blood")->id : kNoMaterial;
+        // registry-identity keyed cache: SharedReg copy-on-write gives a
+        // fresh MaterialRegistry address on detach, clones share it.
+        static thread_local const MaterialRegistry* blood_reg = nullptr;
+        static thread_local MaterialId blood = kNoMaterial;
+        if (blood_reg != &w.materials.get()) {
+            blood_reg = &w.materials.get();
+            const MaterialDef* bd = w.materials.find_name("blood");
+            blood = bd ? bd->id : kNoMaterial;
+        }
         if (blood != kNoMaterial) {
             const auto bit = mind.memory.find(eid);
             if (bit != mind.memory.end()) {
@@ -1192,9 +1199,9 @@ std::size_t perceive(World& w, EntityId npc) {
                     static_cast<std::int64_t>(o.tick - prev_obs->tick);
                 // observed pace in milli-units/tick vs own cruise speed
                 const std::int64_t rate = d * 1000 / dt;
-                const PropertyDef* spd = w.props.find_name("speed");
+                const PropId spd = SIMLAB_PID(w.props, "speed");
                 const std::int64_t my_speed =
-                    spd ? w.prop_int(*me, spd->id, 1000) : 1000;
+                    spd != kNoProp ? w.prop_int(*me, spd, 1000) : 1000;
                 const std::int64_t agit = std::clamp<std::int64_t>(
                     rate * 1000 / std::max<std::int64_t>(1, my_speed),
                     0, 1000);
@@ -2015,15 +2022,16 @@ std::vector<Goal> derive_goals(const World& w, EntityId npc) {
     const Entity* e = w.find(npc);
     if (!e || !e->alive) return out;
     static const char* kNeeds[] = {"hunger", "thirst", "fatigue"};
+    static thread_local LitPidCache need_c_;
     std::vector<std::pair<std::int64_t, Goal>> urgent;
     for (const char* name : kNeeds) {
-        const PropertyDef* d = w.props.find_name(name);
-        if (!d) continue;
-        const Value* v = w.prop_of(*e, d->id);
+        const PropId d = need_c_.get(w.props, name);
+        if (d == kNoProp) continue;
+        const Value* v = w.prop_of(*e, d);
         if (!v || v->type != ValType::Integer || v->i < kNeedUrgency) continue;
         Goal g;
         g.kind = Goal::Kind::SatisfyNeed;
-        g.need = d->id;
+        g.need = d;
         g.value = kNeedSatisfied;
         g.target = npc;
         urgent.push_back({v->i, g});
@@ -2192,9 +2200,10 @@ MatSig mat_sig(const World& w, MaterialId mat) {
     const MaterialDef* d = w.materials.find(mat);
     auto get = [&](const char* n) -> std::int64_t {
         if (!d) return 0;
-        const PropertyDef* pd = w.props.find_name(n);
-        if (!pd) return 0;
-        auto it = d->props.find(pd->id);
+        static thread_local LitPidCache sig_c_;
+        const PropId pd = sig_c_.get(w.props, n);
+        if (pd == kNoProp) return 0;
+        auto it = d->props.find(pd);
         return it == d->props.end() ? 0 : it->second.i;
     };
     return {get("hardness") / 100, get("brittleness") / 100, get("mass") / 500};
