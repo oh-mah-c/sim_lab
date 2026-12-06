@@ -335,6 +335,14 @@ void brain_assimilate(World& w, EntityId npc, int verb,
                       const std::int8_t* wh, const std::int8_t* w1h,
                       const std::int8_t* y, std::int64_t comp_permille);
 
+// Soul possession: tick homeostasis/neuromodulation/emotion for an
+// EXISTING brain slot without deciding or acting — the player's will
+// owns the action choice, the connectome keeps living (RPE from
+// player-driven interacts still lands via brain_post). Never creates a
+// slot: agents without a brain stay brainless. No-op on speculative
+// worlds. Deterministic: writes only the entity's own slot.
+void brain_pulse(World& w, EntityId npc);
+
 // Deterministic fingerprint of ALL brain state (genome params + neural
 // state + replay + tried) — FNV-1a over sorted slots.
 std::uint64_t brain_state_hash(const BrainStore& store);

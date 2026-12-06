@@ -416,11 +416,20 @@ namespace simlab_viewer {
         ImGui::SetNextWindowPos(ImVec2(win_w * 0.5f - 200, win_h * 0.3f), ImGuiCond_Appearing);
         ImGui::SetNextWindowSize(ImVec2(400, 0), ImGuiCond_Appearing);
         ImGui::Begin("Your vessel has fallen", &need_successor, ImGuiWindowFlags_NoCollapse);
-        ImGui::TextWrapped("#%llu is dead. The world goes on; if its deeds were great, its people may sing of them. "
-                           "Choose who to walk in next, or watch as the Patron.", (unsigned long long)fallen);
-        for (EntityId id : c_successors) {
+        ImGui::TextWrapped("The soul that walked in %s is dead. The world goes on; if its deeds were great, "
+                           "its people may sing of them. Choose who to walk in next, or watch as the Patron.",
+                           sid(soul_root != kNoEntity ? soul_root : fallen).c_str());
+        ImGui::TextDisabled("Held %llu ticks in this vessel.", (unsigned long long)(c_tick - av_tick0));
+        for (std::size_t i = 0; i < c_successors.size(); ++i) {
+            const EntityId id = c_successors[i];
             ImGui::PushID(int(id));
-            if (ImGui::Button(("Become " + sid(id)).c_str())) { set_possess(id); need_successor = false; }
+            const bool kin = i < c_successor_kin.size() && c_successor_kin[i];
+            if (ImGui::Button(("Become " + sid(id) + (kin ? "  (offspring)" : "  (kin)")).c_str())) {
+                set_possess(id); need_successor = false;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(kin ? "Direct offspring — the soul continues its line"
+                                      : "Nearby kin — a stranger's body");
             ImGui::PopID();
         }
         if (ImGui::Button("Return to the Patron's view")) need_successor = false;
@@ -1743,11 +1752,13 @@ namespace simlab_viewer {
                         }
                 }
                 int made = 0;
+                sp_last_spawn = kNoEntity;
                 for (int k = 0; k < 4; ++k) {
                     Vec2 qp{q.x + k * 6, q.y + (k % 2) * 6};
                     PropertyBag pb = sp->props;
                     const EntityId id = w.create_entity(sp->name, sp->material, qp, pb);
                     if (id == kNoEntity) continue;
+                    if (sp_last_spawn == kNoEntity) sp_last_spawn = id;
                     Entity* e = w.find(id);
                     for (PropId g : sp->genes) {
                         const PropertyDef* pd = w.props.find(g);
@@ -1783,6 +1794,9 @@ namespace simlab_viewer {
         }
         ImGui::SameLine();
         if (ImGui::Button("Preview")) show_species_preview = !show_species_preview;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Possess first spawned")) sp_possess_next = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inhabit the first founder of the last pack");
         if (!sp_status.empty()) { ImGui::SameLine(); ImGui::TextDisabled("%s", sp_status.c_str()); }
         if (show_species_preview) {
             SpeciesDef d = sp_def;

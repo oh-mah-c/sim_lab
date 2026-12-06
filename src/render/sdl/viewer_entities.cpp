@@ -880,4 +880,23 @@ namespace simlab_viewer {
         ImGui::End();
     }
 
+
+    void Viewer::draw_ghosts() {
+        // "ký ức mờ": remembered entities outside the host's sight.
+        // ImGui foreground space — call only inside the ImGui frame.
+        if (avatar == kNoEntity || globe || view3d || c_ghosts.empty()) return;
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        for (const Ghost& g : c_ghosts) {
+            const float fx = cam.sx(float(g.pos.x)) * float(kPix);
+            const float fy = cam.sy(float(g.pos.y), elev_at(g.pos)) * float(kPix);
+            if (fx < -40 || fy < -40 || fx > float(win_w) + 40 || fy > float(win_h) + 40) continue;
+            const ImU32 c = IM_COL32(200, 215, 255, g.alpha);
+            dl->AddCircle(ImVec2(fx, fy), 7.f, c, 12, 1.2f);
+            dl->AddCircleFilled(ImVec2(fx, fy), 2.5f, c);
+            if (g.alpha > 120 && !g.label.empty())
+                dl->AddText(ImVec2(fx + 10, fy - 8), IM_COL32(210, 225, 255, g.alpha - 40),
+                            g.label.c_str());
+        }
+    }
+
 }  // namespace simlab_viewer

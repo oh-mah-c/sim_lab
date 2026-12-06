@@ -356,6 +356,7 @@ namespace simlab_viewer {
                 av_targets.insert(av_targets.begin(), hit);
                 if (av_targets.size() > 2) av_targets.resize(2);
                 selected = hit;
+                av_menu_target = hit; av_menu_open = true;   // soul verb menu
             } else if (hit == kNoEntity) {
                 // screen -> map (inverse of Camera::sx/sy at elevation 0)
                 const float wx = (mx - cam.sw * 0.5f) / cam.zoom + cam.cx;
@@ -437,6 +438,7 @@ namespace simlab_viewer {
                         av_targets.insert(av_targets.begin(), v3hit);
                         if (av_targets.size() > 2) av_targets.resize(2);
                         selected = v3hit;
+                        av_menu_target = v3hit; av_menu_open = true;
                     } else if (v3hit == kNoEntity) avatar_move(wp);
                 } else selected = v3hit;
             } else pick(e.button.x / kPix, e.button.y / kPix);
@@ -1202,6 +1204,12 @@ namespace simlab_viewer {
                 // only; results re-enter cfeed tagged llm=true.
                 if (frames % 4 == 2) { llm_scan(w); llm_drain(); mat_scan(w); llm_mat_drain(); myth_scan(w); llm_myth_drain(); chron_tick(w); llm_ch_drain(); sunny_chron.tick(w, llm_host.active() ? &llm_host : nullptr); }
                 if (frames % 15 == 2) build_patron_caches();
+                if (sp_possess_next) {
+                    sp_possess_next = false;
+                    if (sp_last_spawn != kNoEntity && w.find(sp_last_spawn))
+                        set_possess(sp_last_spawn);
+                    else status_msg = "No spawned founder to inhabit";
+                }
                 if (avatar != kNoEntity) {
                     c_av_verbs.clear(); c_av_line.clear();
                     const Entity* ae = w.find(avatar);
@@ -1209,13 +1217,18 @@ namespace simlab_viewer {
                         // the vessel fell: offer its children, then kin nearby
                         fallen = avatar;
                         dstate.possessed.erase(avatar); avatar = kNoEntity;
+                        av_brain = AvBrain{}; c_av_mem.clear(); c_ghosts.clear();
                         fog.set_mode(FogOfWar::Mode::Tribe, tribe_lang());
-                        c_successors.clear();
+                        c_successors.clear(); c_successor_kin.clear();
                         for (const Relation& r : w.relations_of(fallen, "parent_of"))
-                            if (r.a == fallen) if (const Entity* ce = w.find(r.b); ce && ce->alive) c_successors.push_back(r.b);
+                            if (r.a == fallen) if (const Entity* ce = w.find(r.b); ce && ce->alive) {
+                                c_successors.push_back(r.b); c_successor_kin.push_back(1);
+                            }
                         if (const Entity* fe = w.find(fallen))
                             for (EntityId id : nearest_tribe(fe->pos, 6))
-                                if (std::find(c_successors.begin(), c_successors.end(), id) == c_successors.end()) c_successors.push_back(id);
+                                if (std::find(c_successors.begin(), c_successors.end(), id) == c_successors.end()) {
+                                    c_successors.push_back(id); c_successor_kin.push_back(0);
+                                }
                         need_successor = true;
                         status_msg = "Your vessel died";
                     } else {
@@ -1227,6 +1240,72 @@ namespace simlab_viewer {
                                     "  pain " + std::to_string(pi("pain_level")) + "  integrity " + std::to_string(pi("integrity"));
                         c_av_pos = ae->pos;
                         cam.cx += (float(ae->pos.x) - cam.cx) * 0.2f; cam.cy += (float(ae->pos.y) - cam.cy) * 0.2f;
+                        // ---- soul telemetry: live BrainVital + top memories --
+                        av_brain = AvBrain{};
+                        if (w.brains_) {
+                            auto bit = w.brains_->slots.find(avatar);
+                            if (bit != w.brains_->slots.end()) {
+                                const BrainVital& bv = bit->second.vital;
+                                av_brain.valid = true;
+                                av_brain.rpe = bv.last_rpe;
+                                av_brain.dopa = bv.mod[kBModDopa];
+                                av_brain.fear = std::max<int>(std::abs(int(bv.emo[kBEmoFear])),
+                                                              std::abs(int(ae && w.find_mind(avatar)
+                                                                  ? w.find_mind(avatar)->neuro.panic : 0)));
+                                av_brain.joy = std::max<int>(0, int(bv.emo[kBEmoJoy]));
+                                av_brain.stress = bv.drive_stress;
+                                av_brain.drive_hunger = bv.drive_hunger;
+                                av_brain.drive_thirst = bv.drive_thirst;
+                                av_brain.drive_fatigue = bv.drive_fatigue;
+                                av_brain.sleep_pressure = bv.sleep_pressure;
+                            }
+                        }
+                        if (frames % 20 == 0) {
+                            // top-3 Ebbinghaus traces by |charge| x clarity
+                            c_av_mem.clear();
+                            if (const AgentMind* am = w.find_mind(avatar)) {
+                                std::vector<std::pair<std::int64_t, std::string>> scored;
+                                scored.reserve(am->memory.size());
+                                for (const auto& [kid, s] : am->memory) {
+                                    if (kid == avatar) continue;
+                                    const std::int64_t ch = s.engram.emotional_charge;
+                                    const std::int64_t score =
+                                        std::abs(ch) * std::max<std::int64_t>(1, s.engram.clarity) / 1000;
+                                    if (score <= 0) continue;
+                                    char lb[128];
+                                    std::snprintf(lb, sizeof lb, "%s @(%lld,%lld) %s%lld",
+                                        s.kind_name.empty() ? "?" : s.kind_name.c_str(),
+                                        (long long)s.pos.x, (long long)s.pos.y,
+                                        ch < 0 ? "-" : "+", (long long)std::abs(ch));
+                                    scored.emplace_back(score, lb);
+                                }
+                                std::sort(scored.begin(), scored.end(),
+                                          [](const auto& a, const auto& b) { return a.first > b.first; });
+                                for (std::size_t i = 0; i < scored.size() && i < 3; ++i)
+                                    c_av_mem.push_back(scored[i].second);
+                            }
+                            // memory ghosts: remembered things outside the
+                            // host's current sight — Subjective Mind View
+                            c_ghosts.clear();
+                            if (ghosts_on && w.find_mind(avatar)) {
+                                std::vector<Ghost> gs;
+                                gs.reserve(48);
+                                for (const auto& [kid, s] : w.find_mind(avatar)->memory) {
+                                    if (kid == avatar || gs.size() >= 48) continue;
+                                    if (fog.point_fog(w, s.pos) == Fog::Visible) continue;
+                                    char lb[96];
+                                    std::snprintf(lb, sizeof lb, "%s",
+                                        s.kind_name.empty() ? "?" : s.kind_name.c_str());
+                                    gs.push_back({s.pos, lb,
+                                        static_cast<int>(std::clamp<std::int64_t>(
+                                            s.engram.clarity * 220 / 1000 + 30, 30, 250))});
+                                }
+                                std::sort(gs.begin(), gs.end(),
+                                          [](const Ghost& a, const Ghost& b) { return a.alpha > b.alpha; });
+                                if (gs.size() > 40) gs.resize(40);
+                                c_ghosts = std::move(gs);
+                            }
+                        }
                     }
                 }
                 if (show_inspector && (frames % 10 == 1 || insp.id != selected)) build_inspector();
@@ -1301,6 +1380,7 @@ namespace simlab_viewer {
                 }
             }
             ui_inspector(); ui_player(); ui_journal(); ui_successor(); ui_toast(); ui_ticker();
+            draw_ghosts();
             ui_species_studio();
             if (!show_journal) ui_word_editor();
         }

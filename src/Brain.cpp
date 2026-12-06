@@ -1100,6 +1100,21 @@ void brain_post(World& w, EntityId npc, const CausalEvent& ev) {
     }
 }
 
+void brain_pulse(World& w, EntityId npc) {
+    if (w.speculative) return;
+    const Entity* me = w.find(npc);
+    const AgentMind* mind = w.find_mind(npc);
+    if (!me || !me->alive || !mind) return;
+    // ensure the slot exists: a soul may enter a body that has not yet
+    // completed its first autonomous decision cycle. brain_slot derives the
+    // genome deterministically (gene pool / founder fallback), identical
+    // to what brain_decide would have created.
+    if (!w.brains_) w.brains_ = std::make_shared<BrainStore>();
+    BrainSlot& s = brain_slot(w, *w.brains_, npc);
+    brain_vital_tick(w, s, me, mind);
+    brain_attn_update(s.vital);
+}
+
 // ================= decision =====================================================
 
 static const bool brain_debug =

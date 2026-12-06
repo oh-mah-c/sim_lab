@@ -322,6 +322,9 @@ struct Viewer {
     std::vector<EntityId> c_successors;
 
 
+    std::vector<char> c_successor_kin;   // 1 = direct offspring, 0 = nearby kin
+
+
     // ---- Phase 15: Emergent Narrative Chronicle ------------------------------
     // UI-thread only: cfeed/c_callouts are written inside poll_world (which
     // already holds the world lock) and read by the HUD windows — no extra
@@ -617,6 +620,14 @@ struct Viewer {
     EntityId avatar = kNoEntity;
 
        // possessed agent
+    // ---- Soul possession state (viewer-side; engine sees only interact()
+    // calls + DriverState::possessed, so nothing here enters state_hash) --
+    EntityId soul_root = kNoEntity;   // original vessel of this soul
+    bool soul_hold = true;            // true: brain idles between orders;
+                                      // false: host's own mind co-drives
+    std::uint64_t av_tick0 = 0;       // world tick the soul entered
+    EntityId av_menu_target = kNoEntity;  // context-verb popup pending pick
+    bool av_menu_open = false;
     std::vector<EntityId> av_targets;
 
   // last clicked things (front = newest)
@@ -630,6 +641,23 @@ struct Viewer {
 
 
     std::string c_av_line;
+
+
+    // neural readout cache (built under the world lock in poll_world)
+    struct AvBrain {
+        bool valid = false;
+        int rpe = 0, dopa = 0, fear = 0, joy = 0, stress = 0;
+        int drive_hunger = 0, drive_thirst = 0, drive_fatigue = 0;
+        int sleep_pressure = 0;
+    } av_brain;
+    std::vector<std::string> c_av_mem;   // top-3 Ebbinghaus memories
+    // memory ghosts: remembered things outside current sight (Subjective
+    // Mind View) — pos + label + 0..255 alpha, rebuilt ~2x/s under lock
+    struct Ghost { Vec2 pos; std::string label; int alpha; };
+    std::vector<Ghost> c_ghosts;
+    bool ghosts_on = true;
+    EntityId sp_last_spawn = kNoEntity;  // first entity of last studio pack
+    bool sp_possess_next = false;        // possess it after registering
 
 
     SDL_Window* win = nullptr;
@@ -1360,6 +1388,13 @@ struct Viewer {
     void draw_footpaths() ;
 
 
+
+    // Subjective Mind View: faint translucent markers for entities the
+    // possessed host remembers but cannot currently see (Ebbinghaus
+    // ghosts). Drawn in ImGui foreground space over the 2D world view.
+    void draw_ghosts() ;
+
+
     // Warm halos over emergent gatherings — draw_glow already scales its
     // alpha by the day/night clock, so circles flare at dusk and night.
     void draw_gather_glow() ;
@@ -1606,6 +1641,11 @@ struct Viewer {
 
 
     void do_set_possess(EntityId id) ;
+
+
+    // soul-hold toggle: re-syncs dstate.possessed for the current avatar
+    // (hold ON = host idles between orders; OFF = its own mind co-drives)
+    void soul_hold_set(bool on) ;
 
 
     void open_word(std::int64_t lang, const std::string& word) ;

@@ -970,7 +970,14 @@ void cycle_one_agent(World& w, DriverState* st, DriverTally* tally,
         // 1b. lazy worldgen: materialize entity stages around the agent when
         // it nears the edge of the generated zone (World bookkeeping only).
         ensure_region(w, npc);
-        if (st && st->possessed.count(npc)) continue;   // player drives it
+        if (st && st->possessed.count(npc)) {
+            // Soul possession: the player owns every decision, but the
+            // connectome keeps living — homeostasis, neuromodulators and
+            // fear traces tick so RPE/memories from player-guided actions
+            // keep molding the brain. No-op for brainless agents.
+            brain_pulse(w, npc);
+            continue;
+        }
 
         const PropId hunger = dpid(w, "hunger");
         const PropId thirst = dpid(w, "thirst");

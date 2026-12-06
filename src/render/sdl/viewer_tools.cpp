@@ -569,6 +569,15 @@ namespace simlab_viewer {
     void Viewer::do_avatar_act(const std::string& verb) {
         const Entity* me = w.find(avatar);
         if (!me || !me->alive) { status_msg = "Avatar is gone"; return; }
+        // repertoire gate: the soul may only drive verbs the host actually
+        // knows (innate-seeded known_actions); World::interact/laws still
+        // enforce anatomy, physiology and range on top of this.
+        if (const AgentMind* am = w.find_mind(avatar)) {
+            if (!am->known_actions.empty() && !am->known_actions.count(verb)) {
+                status_msg = "This body does not know '" + verb + "'";
+                return;
+            }
+        }
         InteractionContext c;
         c.actor = avatar; c.parameters.action = verb; c.parameters.ticks = 1; c.parameters.force = 100000;
         const bool self_only = verb == "rest" || verb == "evacuate" || verb == "found";
@@ -617,15 +626,38 @@ namespace simlab_viewer {
     void Viewer::do_set_possess(EntityId id) {
         if (avatar != kNoEntity) dstate.possessed.erase(avatar);
         avatar = id; av_targets.clear();
+        av_menu_target = kNoEntity; av_menu_open = false;
+        av_brain = AvBrain{}; c_av_mem.clear(); c_ghosts.clear();
         if (id != kNoEntity) {
-            dstate.possessed.insert(id);
+            // soul_hold ON: the driver skips this agent — only the player's
+            // interact() calls move it. OFF: its own connectome co-drives
+            // between orders (manual/autonomous blend).
+            if (soul_hold) dstate.possessed.insert(id);
+            // lineage root survives death -> offspring transfers; only a
+            // fresh possession (or explicit release) resets it.
+            if (soul_root == kNoEntity) { soul_root = id; av_tick0 = w.clock_.tick(); }
             fog.set_mode(FogOfWar::Mode::Avatar, std::int64_t(id));   // its eyes only
             need_successor = false;
         } else {
+            soul_root = kNoEntity;
             fog.set_mode(FogOfWar::Mode::Tribe, tribe_lang());
         }
-        status_msg = id != kNoEntity ? "Possessing " + sid(id) + " - you see only what it sees"
-                                     : "Released to its own mind";
+        status_msg = id != kNoEntity
+            ? "Possessing " + sid(id) + (soul_hold ? " - you see only what it sees"
+                                                 : " - its mind still co-drives")
+            : "Released to its own mind";
+    }
+
+
+    void Viewer::soul_hold_set(bool on) {
+        soul_hold = on;
+        post([this] {
+            if (avatar == kNoEntity) return;
+            if (soul_hold) dstate.possessed.insert(avatar);
+            else dstate.possessed.erase(avatar);
+            status_msg = soul_hold ? "Soul hold: the host waits for your hand"
+                                   : "Soul hold off: the host's own mind co-drives";
+        });
     }
 
 
@@ -638,6 +670,31 @@ namespace simlab_viewer {
         if (avatar != kNoEntity) {
             ImGui::TextColored(ImVec4(0.6f, 1, 0.6f, 1), "You are %s", sid(avatar).c_str());
             ImGui::SameLine(); ImGui::TextDisabled("  %s", c_av_line.c_str());
+            ImGui::TextDisabled("ticks in vessel %llu", (unsigned long long)(c_tick - av_tick0));
+            // ---- live BrainVital telemetry ----
+            if (av_brain.valid) {
+                const auto bar = [](const char* name, int v) {
+                    ImGui::TextDisabled("%s", name); ImGui::SameLine(70);
+                    ImGui::ProgressBar(std::clamp(v, 0, 1000) / 1000.0f, ImVec2(90, 0), "");
+                    ImGui::SameLine(); ImGui::Text("%d", v);
+                };
+                if (std::abs(av_brain.rpe) > 20)
+                    ImGui::TextColored(av_brain.rpe > 0 ? ImVec4(0.5f, 1, 0.5f, 1) : ImVec4(1, 0.45f, 0.45f, 1),
+                                       "RPE %+d — the connectome is %s this", av_brain.rpe,
+                                       av_brain.rpe > 0 ? "strengthening" : "rewriting");
+                bar("dopa", av_brain.dopa); ImGui::SameLine(0, 8);
+                bar("fear", av_brain.fear); ImGui::SameLine(0, 8);
+                bar("joy", av_brain.joy); ImGui::SameLine(0, 8);
+                bar("stress", av_brain.stress);
+                bar("hunger", av_brain.drive_hunger); ImGui::SameLine(0, 8);
+                bar("thirst", av_brain.drive_thirst); ImGui::SameLine(0, 8);
+                bar("fatigue", av_brain.drive_fatigue); ImGui::SameLine(0, 8);
+                bar("sleep", av_brain.sleep_pressure);
+            }
+            if (!c_av_mem.empty()) {
+                ImGui::TextDisabled("strongest memories:");
+                for (const std::string& m : c_av_mem) ImGui::BulletText("%s", m.c_str());
+            }
             int n = 0;
             for (const std::string& v : c_av_verbs) {
                 if (v == "move") continue;
@@ -648,7 +705,34 @@ namespace simlab_viewer {
             }
             ImGui::TextDisabled("WASD walk   click: target (%zu picked)", av_targets.size());
             ImGui::SameLine();
+            bool hold = soul_hold;
+            if (ImGui::Checkbox("soul hold", &hold)) soul_hold_set(hold);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("ON: host waits for your hand only. OFF: its own mind co-drives");
+            ImGui::SameLine();
+            if (ImGui::Checkbox("ghosts", &ghosts_on)) {}
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remembered things outside sight render as faint ghosts");
+            ImGui::SameLine();
             if (ImGui::SmallButton("Release")) set_possess(kNoEntity);
+            // context verb popup (opened by clicking an entity while possessed)
+            if (av_menu_open) { ImGui::OpenPopup("soul verbs"); av_menu_open = false; }
+            if (ImGui::BeginPopup("soul verbs")) {
+                ImGui::TextDisabled("%s", sid(av_menu_target).c_str());
+                int vn = 0;
+                for (const std::string& v : c_av_verbs) {
+                    if (v == "move") continue;
+                    if (vn++ % 2) ImGui::SameLine(0, 6);
+                    if (ImGui::Button(v.c_str(), ImVec2(110, 0))) {
+                        if (std::find(av_targets.begin(), av_targets.end(), av_menu_target) == av_targets.end()) {
+                            av_targets.insert(av_targets.begin(), av_menu_target);
+                            if (av_targets.size() > 2) av_targets.resize(2);
+                        }
+                        avatar_act(v);
+                        ImGui::CloseCurrentPopup();
+                    }
+                }
+                if (vn == 0) ImGui::TextDisabled("no verbs learned yet");
+                ImGui::EndPopup();
+            }
             ImGui::End();
             ImGui::PopStyleVar();
             return;
