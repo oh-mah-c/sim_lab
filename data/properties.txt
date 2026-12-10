@@ -22,6 +22,9 @@ speed           integer  m/s*1000     range 0 100000  domain=biological
 age             integer  ticks       range 0 1000000000 domain=biological
 adult_age       integer  ticks       range 0 1000000 domain=biological
 mutation_rate   integer  permille     range 0 1000   domain=biological
+genetic_distance integer permille     range 0 1000   domain=biological   # diploid distance to parents at birth (0=clone line)
+inbreeding_f    integer  permille     range 0 500    domain=biological   # inbreeding coefficient F of this individual
+hybrid_vigor     boolean  -           domain=biological   # F1 heterosis bonus active (outcrossed compatible parents)
 repro_cooldown  integer  ticks       range 0 1000000 domain=biological   # min ticks between births (default 200)
 last_reproduce  integer  ticks       range 0 1000000000 domain=biological # clock tick of last birth (internal timer)
 scarcity_survived integer milli-ticks range 0 1000000000 domain=biological # cumulative ticks endured at hunger>=950 (GenePool tie-break)

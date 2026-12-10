@@ -24,6 +24,27 @@ struct Genome {
     std::size_t size() const { return loci.size(); }
 };
 
+// ---- Diploid genotype (genetics upgrade) --------------------------------------
+// Hidden genotype layer: each hereditary locus carries TWO alleles plus a
+// dominance mode. `Genome` stays the expressed (haploid phenotype) record —
+// identity expression is preserved, so props/materials see no change.
+// dom: 0 = additive ((a+b)/2), 1 = A dominant, 2 = B dominant — the mode is
+// a stable hash of the PropId, never stored per-locus in data files.
+struct DiploidLocus {
+    PropId prop = kNoProp;
+    std::int64_t a = 0, b = 0;
+    std::uint8_t dom = 0;
+    friend bool operator==(const DiploidLocus& x, const DiploidLocus& y) {
+        return x.prop == y.prop && x.a == y.a && x.b == y.b && x.dom == y.dom;
+    }
+};
+struct DiploidGenome {
+    std::vector<DiploidLocus> loci;                     // sorted by prop
+    const DiploidLocus* get(PropId p) const;
+    void set(PropId p, std::int64_t a, std::int64_t b, std::uint8_t dom);
+    std::size_t size() const { return loci.size(); }
+};
+
 // ---- Interned kind names ------------------------------------------------------
 // Kind labels repeat across thousands of entities and clones; storing a
 // std::string per entity cost 32 bytes each and made every `kind == "x"`
@@ -92,6 +113,7 @@ struct Entity {
     Vec2 pos;
     PropertyBag props;                    // instance overrides (sparse)
     Genome genome;                        // hereditary loci (empty = non-organism)
+    DiploidGenome diploid;                 // hidden genotype (empty = legacy/homozygous view)
     std::uint64_t last_metabolized = 0;    // LOD: tick of last need-drift update
     bool alive = true;
 

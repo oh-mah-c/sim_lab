@@ -20,3 +20,6 @@ android/app/.cxx/
 android/app/src/main/jniLibs/
 android/app/src/main/assets/llm/
 android/local.properties
+
+# itch.io release staging (large binaries, not for git)
+itch_upload/

@@ -26,6 +26,7 @@
 #include "simlab/Chronicle.hpp"
 #include "simlab/SunnyChronicle.hpp"
 #include "simlab/GenePool.hpp"
+#include "simlab/Genetics.hpp"
 #include "simlab/Brain.hpp"
 #include <algorithm>
 #include <array>
@@ -658,6 +659,24 @@ struct Viewer {
     bool ghosts_on = true;
     EntityId sp_last_spawn = kNoEntity;  // first entity of last studio pack
     bool sp_possess_next = false;        // possess it after registering
+
+    // ---- Cross-breed lab (viewer-side sample slots; engine untouched) ----
+    EntityId lab_a = kNoEntity, lab_b = kNoEntity;   // sampled specimens
+    std::string lab_a_name, lab_b_name;
+    std::string lab_status;
+    EntityId lab_possess_next = kNoEntity;           // F1 founder to inhabit
+    bool mate_highlight = false;                     // ring compatible mates
+    // lab compatibility readout — rebuilt under the world lock in
+    // build_species_studio (diploid distance / inbreeding / tier flags)
+    struct LabReadout {
+        bool valid = false;
+        long long distance = 0, inbreeding = 0;
+        bool sterile = false, vigor = false, incompatible = false;
+        int loci_a = 0, loci_b = 0;
+        std::string note;
+    };
+    LabReadout lab_ro;
+    std::vector<Ghost> c_mates;   // compatible-mate markers (pos+label+alpha)
 
 
     SDL_Window* win = nullptr;
@@ -1393,6 +1412,7 @@ struct Viewer {
     // possessed host remembers but cannot currently see (Ebbinghaus
     // ghosts). Drawn in ImGui foreground space over the 2D world view.
     void draw_ghosts() ;
+    void draw_mates() ;
 
 
     // Warm halos over emergent gatherings — draw_glow already scales its

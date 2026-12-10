@@ -1,4 +1,5 @@
 #include "simlab/World.hpp"
+#include "simlab/Genetics.hpp"
 #include "simlab/WorldGen.hpp"   // kGeneratorVersion for save compatibility
 #include "simlab/Geometry.hpp"
 #include "simlab/Cognition.hpp"
@@ -63,6 +64,18 @@ void Genome::set(PropId p, std::int64_t v) {
         [](const std::pair<PropId, std::int64_t>& e, PropId k) { return e.first < k; });
     if (it != loci.end() && it->first == p) it->second = v;
     else loci.insert(it, {p, v});
+}
+
+const DiploidLocus* DiploidGenome::get(PropId p) const {
+    for (const auto& l : loci)
+        if (l.prop == p) return &l;
+    return nullptr;
+}
+void DiploidGenome::set(PropId p, std::int64_t a, std::int64_t b, std::uint8_t dom) {
+    auto it = std::lower_bound(loci.begin(), loci.end(), p,
+        [](const DiploidLocus& e, PropId k) { return e.prop < k; });
+    if (it != loci.end() && it->prop == p) { it->a = a; it->b = b; it->dom = dom; }
+    else loci.insert(it, {p, a, b, dom});
 }
 
 std::uint32_t EntityRegistry::kind_id(const std::string& name) {
@@ -194,6 +207,135 @@ bool World::load_user_species(const std::string& path, std::string* err) {
 
 std::uint32_t World::define_species(const SpeciesDef& def) {
     return species.mut().upsert(def);
+}
+
+World::CrossBreedResult World::cross_breed(EntityId a, EntityId b,
+                                           Vec2 pos, int litter) {
+    CrossBreedResult out;
+    Entity* ea = find(a);
+    Entity* eb = find(b);
+    if (!ea || !eb || !ea->alive || !eb->alive) {
+        out.failure = "missing or dead parent"; return out;
+    }
+    if (ea->id == eb->id) { out.failure = "same parent"; return out; }
+    if (ea->genome.loci.empty() || eb->genome.loci.empty()) {
+        out.failure = "no genome"; return out;
+    }
+    static thread_local SeqPidCache xb_c_;
+    SeqPid xb_p(xb_c_, props);
+    const PropId fert_p = xb_p("fertility"), mut_p = xb_p("mutation_rate"),
+               gd_p = xb_p("genetic_distance"), fi_p = xb_p("inbreeding_f"),
+               hv_p = xb_p("hybrid_vigor"), en_p = xb_p("energy"),
+               be_p = xb_p("birth_energy"), me_p = xb_p("max_energy"),
+               hu_p = xb_p("hunger"), th_p = xb_p("thirst"),
+               fa_p = xb_p("fatigue");
+    const std::int64_t mut = mut_p != kNoProp
+        ? prop_int(*ea, mut_p, 25) : 25;
+    const std::uint64_t tick = clock_.tick();
+    const ChildGenetics probe = breed_child(*this, *ea, *eb, tick, mut, 0);
+    out.distance = probe.distance;
+    out.inbreeding = probe.inbreeding;
+    out.sterile = probe.sterile;
+    out.vigor = probe.vigor;
+    if (probe.distance >= kGenDistSterile) {
+        out.failure = "genetically incompatible (distance " +
+                      std::to_string(probe.distance) + ")";
+        return out;
+    }
+    litter = std::clamp(litter, 1, 8);
+
+    CausalEvent ev;
+    ev.tick = tick;
+    ev.action = "cross_breed";
+    ev.participants.push_back(a);
+    ev.participants.push_back(b);
+    const std::int64_t neonatal = be_p != kNoProp
+        ? std::clamp<std::int64_t>(prop_int(*ea, be_p, 40000), 20000, 400000)
+        : 40000;
+
+    for (int i = 0; i < litter; ++i) {
+        const ChildGenetics cg = breed_child(*this, *ea, *eb, tick, mut, i);
+        SpawnSpec s;
+        s.kind = ea->kind_name;
+        s.material = ea->material;
+        const std::uint64_t jh = Rng::hash(tick ^ (static_cast<std::uint64_t>(i) << 32) ^
+                                           static_cast<std::uint64_t>(a) ^
+                                           (static_cast<std::uint64_t>(b) << 1));
+        s.pos = {pos.x + static_cast<std::int32_t>(jh % 81) - 40,
+                 pos.y + static_cast<std::int32_t>((jh >> 16) % 81) - 40};
+        s.genome = cg.genome;
+        s.diploid = cg.diploid;
+        s.allow_speciation = true;
+        // CL-1 brain inheritance mirrors natural reproduction.
+        if (brains_) {
+            const BrainGenome ga = brain_genome_of(*this, *brains_, a);
+            const BrainGenome gb = brain_genome_of(*this, *brains_, b);
+            if ((ga.valid || gb.valid) && ga.valid && gb.valid &&
+                brain_genetic_distance(ga, gb) <= kMaxBrainGeneticDistance)
+                s.brain = brain_child_genome(*this, a, b, ga, gb);
+        }
+        // Phenotype: species template, then expressed alleles overwrite —
+        // the same rule reproduce() uses.
+        if (const SpeciesDef* sp = species.find_name(s.kind))
+            for (const auto& [spid, sval] : sp->props.entries)
+                s.props.set(spid, sval);
+        for (const auto& [pid2, allele] : cg.genome.loci) {
+            const PropertyDef* pd = props.find(pid2);
+            if (!pd || (pd->type != ValType::Integer &&
+                        pd->type != ValType::Fixed)) continue;
+            std::int64_t v = allele;
+            if (pd->has_range) v = std::clamp<std::int64_t>(v, pd->lo, pd->hi);
+            s.props.set(pid2, Value::integer(v));
+        }
+        if (hu_p != kNoProp) s.props.set(hu_p, Value::integer(0));
+        if (th_p != kNoProp) s.props.set(th_p, Value::integer(0));
+        if (fa_p != kNoProp) s.props.set(fa_p, Value::integer(0));
+        if (gd_p != kNoProp) s.props.set(gd_p, Value::integer(cg.distance));
+        if (fi_p != kNoProp) s.props.set(fi_p, Value::integer(cg.inbreeding));
+        if (cg.sterile && fert_p != kNoProp)
+            s.props.set(fert_p, Value::integer(0));
+        if (cg.vigor) {
+            if (hv_p != kNoProp) s.props.set(hv_p, Value::boolean(true));
+            if (me_p != kNoProp) {
+                const Value* cur = s.props.get(me_p);
+                const std::int64_t base = cur ? cur->i : 500000;
+                s.props.set(me_p, Value::integer(base + base / 10));
+            }
+        }
+        if (en_p != kNoProp)
+            s.props.set(en_p, Value::integer(neonatal));
+        s.rel_from.push_back({"parent_of", a});
+        s.rel_from.push_back({"parent_of", b});
+        maybe_speciate(s);
+        const EntityId nid = create_entity(s.kind, s.material, s.pos, s.props);
+        if (nid == kNoEntity) continue;
+        if (!s.genome.loci.empty())
+            if (Entity* ne = find(nid)) ne->genome = s.genome;
+        apply_spawn_genetics(nid, s);
+        if (s.brain.valid) brain_install_spawn(*this, nid, s.brain);
+        if (const SpeciesDef* sp = species.find_name(s.kind))
+            if (!sp->innate.empty()) {
+                AgentMind& nm = mind(nid);
+                for (const std::string& v : sp->innate)
+                    nm.learn_action(v);
+            }
+        for (const auto& [type, other] : s.rel_from)
+            relations.relate(other, type, nid);
+        if (build_anatomy(nid))
+            ev.evidence += "anatomy " + std::to_string(nid) + "; ";
+        ev.spawned.push_back(nid);
+        ev.evidence += "f1 " + std::to_string(nid) + " " + s.kind +
+                       " dist=" + std::to_string(cg.distance) + "; ";
+    }
+    ev.evidence += "cross_breed " + std::to_string(a) + " x " +
+                   std::to_string(b) + " litter=" + std::to_string(litter) +
+                   (probe.sterile ? " (sterile hybrid)" : "") +
+                   (probe.vigor ? " (vigor)" : "");
+    const EventId eid = ledger.append(std::move(ev));
+    if (const CausalEvent* ce = ledger.find(eid)) out.spawned = ce->spawned;
+    out.ok = !out.spawned.empty();
+    if (!out.ok && out.failure.empty()) out.failure = "spawn failed";
+    return out;
 }
 
 // Phase 10 anatomy: spawn a species body plan as contained part_of
@@ -3014,9 +3156,63 @@ void World::anatomy_drift(Entity& e, std::uint64_t dt_u, std::uint64_t now,
     }
 }
 
+void World::apply_spawn_genetics(EntityId nid, const SpawnSpec& s) {
+    Entity* e = find(nid);
+    if (!e) return;
+    if (!s.diploid.loci.empty()) e->diploid = s.diploid;
+    // Every spawned organism carries a valid diploid layer — founders,
+    // migrants and births alike — so reproduce() never hits "no genome".
+    ensure_diploid(*e);
+}
+
+void World::maybe_speciate(SpawnSpec& s) {
+    if (!s.allow_speciation || s.genome.loci.empty()) return;
+    const SpeciesDef* parent = species.find_name(s.kind);
+    if (!parent) return;
+    auto sorted_genes = [](const std::vector<PropId>& v) {
+        std::vector<PropId> g = v;
+        std::sort(g.begin(), g.end());
+        return g;
+    };
+    auto same_set = [](const std::vector<PropId>& a,
+                       const std::vector<PropId>& b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            if (a[i] != b[i]) return false;
+        return true;
+    };
+    std::vector<PropId> child_genes;
+    child_genes.reserve(s.genome.loci.size());
+    for (const auto& [p, v] : s.genome.loci) child_genes.push_back(p);
+    // Already matches the parent schema -> no speciation.
+    if (same_set(child_genes, sorted_genes(parent->genes))) return;
+    // Registry dedup: an existing species with the identical gene set is
+    // reused — speciation merges into it instead of growing the registry.
+    for (const SpeciesDef& d : species.defs())
+        if (same_set(child_genes, sorted_genes(d.genes))) {
+            s.kind = d.name;
+            return;
+        }
+    // New derived species: smallest free "<parent>-varN" suffix keeps the
+    // naming deterministic and registry growth bounded by real divergence.
+    const std::string base = parent->name + "-var";
+    std::string nm;
+    for (int n = 1;; ++n) {
+        nm = base + std::to_string(n);
+        if (!species.find_name(nm)) break;
+    }
+    SpeciesDef def = *parent;
+    def.name = nm;
+    def.genes = child_genes;
+    def.provenance = "speciation from " + parent->name;
+    define_species(def);
+    s.kind = nm;
+}
+
 void World::commit_drift_spawns(CausalEvent& ev,
                                 std::vector<SpawnSpec>& spawns) {
-    for (const SpawnSpec& s : spawns) {
+    for (SpawnSpec& s : spawns) {
+        maybe_speciate(s);
         const EntityId nid = create_entity(s.kind, s.material, s.pos, s.props);
         if (nid == kNoEntity) {
             ev.evidence += "drift spawn failed: " + s.kind + "; ";
@@ -3024,6 +3220,7 @@ void World::commit_drift_spawns(CausalEvent& ev,
         }
         if (!s.genome.loci.empty())
             if (Entity* ne = find(nid)) ne->genome = s.genome;
+        apply_spawn_genetics(nid, s);
         for (const auto& [type, other] : s.rel_from)
             relations.relate(other, type, nid);
         ev.evidence += "spawned " + s.kind + " " + std::to_string(nid) + "; ";
@@ -5544,7 +5741,8 @@ void World::ecology_tick(std::int64_t n) {
     if (spawns.empty() && ev.changes.empty() && ev.participants.empty()) return;
     std::vector<EntityId> spawn_ids(spawns.size(), kNoEntity);
     for (std::size_t i = 0; i < spawns.size(); ++i) {
-        const SpawnSpec& s = spawns[i];
+        SpawnSpec& s = spawns[i];
+        maybe_speciate(s);
         const EntityId nid = create_entity(s.kind, s.material, s.pos, s.props);
         if (nid == kNoEntity) {
             ev.evidence += "ecology spawn failed: " + s.kind + "; ";
@@ -5552,6 +5750,7 @@ void World::ecology_tick(std::int64_t n) {
         }
         if (!s.genome.loci.empty())
             if (Entity* ne = find(nid)) ne->genome = s.genome;
+        apply_spawn_genetics(nid, s);
         ev.spawned.push_back(nid);
         spawn_ids[i] = nid;
     }
@@ -5910,7 +6109,8 @@ InteractionResult World::interact(const InteractionContext& ctx) {
     }
     // Law-proposed spawns commit after state changes (TODO §9 extraction/
     // processing produce NEW entities — World Truth grows causally).
-    for (const SpawnSpec& s : pred.spawns) {
+    for (SpawnSpec& s : pred.spawns) {
+        maybe_speciate(s);
         // Open-ended invention: a has_synth spawn materializes its
         // MaterialDef here (idempotent on synth_id) so the entity gets a
         // real registry material before create_entity resolves it.
@@ -5923,6 +6123,7 @@ InteractionResult World::interact(const InteractionContext& ctx) {
         }
         if (!s.genome.loci.empty())
             if (Entity* ne = find(nid)) ne->genome = s.genome;
+        apply_spawn_genetics(nid, s);
         // CL-1 Phase 2: inherited brain installs with slow weights +
         // hyper-genes; h/replay/fast state starts empty (Baldwin).
         if (s.brain.valid) brain_install_spawn(*this, nid, s.brain);
@@ -6297,6 +6498,11 @@ std::uint64_t World::content_hash() const {
         }
         h = fnv(h, e.genome.loci.size());
         for (const auto& [pid, v] : e.genome.loci) { h = fnv(h, pid); h = fnv(h, static_cast<std::uint64_t>(v)); }
+        h = fnv(h, e.diploid.loci.size());
+        for (const auto& l : e.diploid.loci) {
+            h = fnv(h, l.prop); h = fnv(h, static_cast<std::uint64_t>(l.a));
+            h = fnv(h, static_cast<std::uint64_t>(l.b)); h = fnv(h, l.dom);
+        }
         per.push_back(h);
     }
     std::sort(per.begin(), per.end());
@@ -6393,6 +6599,11 @@ std::uint64_t World::state_hash() const {
         }
         mix(e->genome.loci.size());
         for (const auto& [pid, v] : e->genome.loci) { mix(pid); mix(static_cast<std::uint64_t>(v)); }
+        mix(e->diploid.loci.size());
+        for (const auto& l : e->diploid.loci) {
+            mix(l.prop); mix(static_cast<std::uint64_t>(l.a));
+            mix(static_cast<std::uint64_t>(l.b)); mix(l.dom);
+        }
         mix(e->last_metabolized);
     }
     // terrain + subsurface fields (worldgen state)
@@ -6605,7 +6816,7 @@ std::uint64_t World::state_hash() const {
 namespace {
 
 constexpr std::uint32_t kSaveMagic = 0x444C5753u;   // 'SWLD'
-constexpr std::uint32_t kSaveFormat = 29;            // v3: event.spawned, belief.self_evidence; v4: rng stream counters; v5: event failed/failure/conditions; v6: mind discovery records; v7: record failed_conditions + sample_entities; v8: entity genome; v9: social tie weights; v10: entity last_metabolized; v11: gen_cells_ + mind memory/visited_cells; v12: ledger archive state; v13: memory/discovery engrams (Ebbinghaus); v14: neuro state, panic_relief, born_memories; v15: recent_witnessed, sublimation_relief, ostracism_accum; v16: political_accum; v17: terrain.traffic_wear; v18: myth_accum; v19: ruleset; v20: CL-1 BrainStore; v21: Transition.w1h (dream replay); v22: synthesized materials; v23: brain tried-combo set; v24: terrain.pollution; v25: brain h widened to 128 (hidden up to 128); v26: sensor 115ch / label 26ch (conditioning tail); v27: mind doctrines + doctrine_accum (oral tradition); v28: terrain support_strength/overburden_load/conductivity + sensor 117ch / label 28ch; v29: connectome brain (genome params + LIF state + delay rings; synapses re-derived)
+constexpr std::uint32_t kSaveFormat = 30;            // v3: event.spawned, belief.self_evidence; v4: rng stream counters; v5: event failed/failure/conditions; v6: mind discovery records; v7: record failed_conditions + sample_entities; v8: entity genome; v9: social tie weights; v10: entity last_metabolized; v11: gen_cells_ + mind memory/visited_cells; v12: ledger archive state; v13: memory/discovery engrams (Ebbinghaus); v14: neuro state, panic_relief, born_memories; v15: recent_witnessed, sublimation_relief, ostracism_accum; v16: political_accum; v17: terrain.traffic_wear; v18: myth_accum; v19: ruleset; v20: CL-1 BrainStore; v21: Transition.w1h (dream replay); v22: synthesized materials; v23: brain tried-combo set; v24: terrain.pollution; v25: brain h widened to 128 (hidden up to 128); v26: sensor 115ch / label 26ch (conditioning tail); v27: mind doctrines + doctrine_accum (oral tradition); v28: terrain support_strength/overburden_load/conductivity + sensor 117ch / label 28ch; v29: connectome brain (genome params + LIF state + delay rings; synapses re-derived); v30: entity diploid genome (allele pairs + dominance)
 
 struct Writer {
     std::ofstream f;
@@ -6728,6 +6939,14 @@ bool World::save(const std::string& path, std::string* err) const {
             const PropertyDef* pd = props.find(pid);
             w.str(pd ? pd->name : "");
             w.put(static_cast<std::int64_t>(v));
+        }
+        w.put(static_cast<std::uint64_t>(e->diploid.loci.size()));
+        for (const auto& l : e->diploid.loci) {
+            const PropertyDef* pd = props.find(l.prop);
+            w.str(pd ? pd->name : "");
+            w.put(static_cast<std::int64_t>(l.a));
+            w.put(static_cast<std::int64_t>(l.b));
+            w.put(static_cast<std::uint32_t>(l.dom));
         }
         w.put(e->last_metabolized);
     }
@@ -7161,6 +7380,17 @@ bool World::load(const std::string& path, std::string* err) {
             const PropertyDef* gd = props.find_name(gname);
             if (!gd) return fail("unknown genome property in save: " + gname);
             e->genome.loci.emplace_back(gd->id, gv);
+        }
+        std::uint64_t dc = 0;
+        if (!r.get(dc) || dc > (1u << 20)) return fail("truncated diploid genome");
+        for (std::uint64_t j = 0; j < dc; ++j) {
+            std::string gname; std::int64_t ga = 0, gb = 0; std::uint32_t gd = 0;
+            if (!r.str(gname) || !r.get(ga) || !r.get(gb) || !r.get(gd))
+                return fail("truncated diploid locus");
+            const PropertyDef* gd2 = props.find_name(gname);
+            if (!gd2) return fail("unknown diploid property in save: " + gname);
+            e->diploid.loci.push_back({gd2->id, ga, gb,
+                static_cast<std::uint8_t>(gd % 3)});
         }
         if (!r.get(e->last_metabolized)) return fail("truncated entity tick");
         index_[id] = entities.size();

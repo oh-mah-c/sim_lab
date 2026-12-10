@@ -73,6 +73,25 @@ public:
     // the old registry. Returns the species id, 0 on invalid def.
     std::uint32_t define_species(const SpeciesDef& def);
 
+    // ---- cross-breeding lab (diploid genetics) ------------------------------
+    // Fuse two living organisms into F1 offspring via true Mendelian
+    // segregation — deterministic (hash-derived, no RNG state), so it is
+    // safe to call from the viewer's post() queue. `litter` clamped to
+    // [1,8]; offspring spawn around `pos`. Pairs beyond the sterile tier
+    // (kGenDistSterile) are refused; hybrid-zone pairs produce fertile=0
+    // offspring; emergent speciation resolves at spawn via maybe_speciate.
+    struct CrossBreedResult {
+        bool ok = false;
+        std::string failure;
+        std::vector<EntityId> spawned;
+        std::int64_t distance = 0;    // permille genetic distance of the pair
+        std::int64_t inbreeding = 0;  // F permille (kinship of the parents)
+        bool sterile = false;         // F1 born sterile (hybrid zone)
+        bool vigor = false;           // heterosis bonus applied
+    };
+    CrossBreedResult cross_breed(EntityId a, EntityId b, Vec2 pos,
+                                 int litter = 2);
+
     // ---- entities ----
     // Phase 10 anatomy: if `kind_name` resolves to a species with a body
     // plan, spawn contained part_of children (integrity 1000 each) and
@@ -412,6 +431,12 @@ private:
     // Materialize drift-proposed spawns (infections, mutant strains) after
     // the metabolize entity loop — create_entity + relations + ledger.
     void commit_drift_spawns(CausalEvent& ev, std::vector<SpawnSpec>& spawns);
+    // Spawn-commit genetics: install the hidden diploid genotype (or
+    // bootstrap a homozygous view for legacy spawns) and — when the spec
+    // allows it — resolve emergent speciation by rewriting s.kind to a
+    // derived SpeciesDef whose gene set matches the child's loci.
+    void apply_spawn_genetics(EntityId nid, const SpawnSpec& s);
+    void maybe_speciate(SpawnSpec& s);
     bool drift_needs(Entity& e, std::uint64_t dt, const NeedProps& np,
                      CausalEvent& ev, std::uint64_t now);
     // Catch dormant participants up to the current tick (ledgered as a

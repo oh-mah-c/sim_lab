@@ -45,6 +45,12 @@ struct SpawnSpec {
     Vec2 pos;
     PropertyBag props;
     Genome genome;                        // offspring inherits recombined loci
+    DiploidGenome diploid;                 // hidden genotype (empty -> homozygous view)
+    // When set, spawn-apply registers a derived SpeciesDef if the child's
+    // locus set matches no existing species (emergent speciation). Only
+    // reproduction/lab breeding set this — influx/worldgen templates keep
+    // their declared schemas.
+    bool allow_speciation = false;
     // Relations to wire once the spawn gets its id: each entry means
     // relate(other, type, new_entity) — e.g. ("part_of", part) makes the
     // spawned composite the target of the part's containment edge.

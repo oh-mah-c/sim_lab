@@ -899,4 +899,19 @@ namespace simlab_viewer {
         }
     }
 
+    void Viewer::draw_mates() {
+        // Compatible-mate markers for the inspected specimen — warm gold
+        // rings so the player can steer courtship while possessing.
+        if (c_mates.empty() || globe || view3d) return;
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        for (const Ghost& g : c_mates) {
+            const float fx = cam.sx(float(g.pos.x)) * float(kPix);
+            const float fy = cam.sy(float(g.pos.y), elev_at(g.pos)) * float(kPix);
+            if (fx < -40 || fy < -40 || fx > float(win_w) + 40 || fy > float(win_h) + 40) continue;
+            const ImU32 c = IM_COL32(255, 205, 90, 200);
+            dl->AddCircle(ImVec2(fx, fy), 9.f, c, 16, 1.6f);
+            dl->AddCircleFilled(ImVec2(fx, fy), 2.f, c);
+        }
+    }
+
 }  // namespace simlab_viewer

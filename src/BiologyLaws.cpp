@@ -29,6 +29,7 @@
 #include "simlab/Laws.hpp"
 #include "simlab/World.hpp"
 #include "simlab/Species.hpp"
+#include "simlab/Genetics.hpp"
 #include "simlab/Rng.hpp"
 #include <algorithm>
 
@@ -92,8 +93,10 @@ bool in_reach(const World& w, const Entity& actor, const Entity& target,
     return d2 <= reach * reach;
 }
 
-// Same heredity schema? Sorted locus PropId sets must match exactly —
-// recombination aligns loci by INDEX, so mismatched sets cannot cross.
+// Same heredity schema? Sorted locus PropId sets must match exactly for
+// NATURAL mating — recombination aligns loci by PropId, and a divergent
+// schema is a different species (lab cross-breeding is the only path that
+// unions two schemas; see World::cross_breed).
 bool compatible_genomes(const Entity& a, const Entity& b) {
     if (a.genome.loci.empty() || b.genome.loci.empty()) return false;
     if (a.genome.loci.size() != b.genome.loci.size()) return false;
@@ -113,29 +116,6 @@ std::uint64_t heredity_hash(std::uint64_t seed, EntityId a, EntityId b,
                     ^ Rng::hash(locus + salt * 0xC2B2AE35ull);
     h ^= h >> 29; h *= 0x94D049BB133111EBull; h ^= h >> 32;
     return h;
-}
-
-// Recombine + mutate one allele. Returns the offspring allele for locus i.
-std::int64_t inherit_allele(const World& w, const Entity& a, const Entity& b,
-                            std::uint64_t tick, std::size_t i,
-                            std::int64_t mutation_rate) {
-    const std::uint64_t h = heredity_hash(w.world_seed, a.id, b.id, tick, i, 1);
-    const Genome& src = (h & 1) ? b.genome : a.genome;
-    std::int64_t allele = src.loci[i].second;
-    if (mutation_rate <= 0) return allele;
-    const std::uint64_t hm = heredity_hash(w.world_seed, a.id, b.id, tick, i, 2);
-    if (hm % 1000 >= static_cast<std::uint64_t>(mutation_rate)) return allele;
-    // mutation: small hash-derived step inside the property's declared range
-    const PropId pid = a.genome.loci[i].first;
-    const PropertyDef* pd = w.props.find(pid);
-    const std::int64_t lo = pd && pd->has_range ? pd->lo : allele - 50;
-    const std::int64_t hi = pd && pd->has_range ? pd->hi : allele + 50;
-    const std::int64_t span = std::max<std::int64_t>(1, hi - lo);
-    const std::int64_t step = std::max<std::int64_t>(1, span / 20);
-    const std::uint64_t hd = heredity_hash(w.world_seed, a.id, b.id, tick, i, 3);
-    const std::int64_t delta = static_cast<std::int64_t>(hd % (2 * step + 1)) - step;
-    allele = std::clamp<std::int64_t>(allele + delta, lo, hi);
-    return allele;
 }
 
 }  // namespace
@@ -299,6 +279,12 @@ PredictionResult BiologyModel::predict(const World& w,
     }
 
     // ---- heredity compatibility -------------------------------------------
+    // Natural mating still requires the SAME locus schema — divergent
+    // schemas are different species. Within a schema, the diploid distance
+    // tiers (Genetics.hpp) decide fertility: allele drift past
+    // kGenDistSterile is reproductive isolation, the hybrid band [400,750)
+    // yields sterile F1s. Locus gain/loss children carry a NEW schema and
+    // speciated at spawn (maybe_speciate).
     if (actor->genome.loci.empty() || partner->genome.loci.empty()) {
         r.failure = "no genome"; return r;
     }
@@ -459,35 +445,51 @@ PredictionResult BiologyModel::predict(const World& w,
         return mp != kNoProp ? w.prop_int(*actor, mp, kDefaultMutationRate)
                              : kDefaultMutationRate;
     }();
-    Genome child;
-    for (std::size_t i = 0; i < actor->genome.loci.size(); ++i) {
-        const PropId pid = actor->genome.loci[i].first;
-        child.set(pid, inherit_allele(w, *actor, *partner, tick, i, mut));
+    // ---- offspring genotype: diploid Mendelian recombination ---------------
+    // breed_child() segregates one allele per locus from EACH parent
+    // (deterministic hash, no RNG state), mutates, expresses the phenotype,
+    // and reports distance/inbreeding/sterility/vigor. Legacy haploid
+    // entities enter as homozygous diploid views.
+    ChildGenetics cg = breed_child(w, *actor, *partner, tick, mut, 0);
+    Genome child = cg.genome;
+
+    // Reproductive isolation tiers: beyond kGenDistSterile the pairing
+    // fails outright — divergent lineages cannot interbreed naturally.
+    if (cg.distance >= kGenDistSterile) {
+        r.failure = "genetically incompatible (distance " +
+                    std::to_string(cg.distance) + ")";
+        return r;
     }
 
     // Structural mutation — locus gain/loss (speciation). Rare: derived from
     // the actor's mutation_rate (permille / 20). A gained locus is drawn from
     // the species' declared gene pool (data/species.txt `gene` lines) that the
     // child does not already carry; a lost locus is any existing one (never
-    // the last). Because compatibility requires an IDENTICAL locus set, a
-    // lineage that gains or loses a locus is reproductively isolated from
-    // its parents — species emerge from divergence, never from a table.
+    // the last). Because compatibility now runs on DISTANCE, a lineage that
+    // gains or loses a locus drifts toward reproductive isolation — species
+    // emerge from divergence, never from a table.
     std::string struct_note;
     const std::int64_t struct_p = mut / 20;
-    if (struct_p > 0 && !child.loci.empty()) {
+    if (struct_p > 0 && !cg.diploid.loci.empty()) {
         const std::uint64_t sh = heredity_hash(w.world_seed, actor->id,
                                                partner->id, tick,
-                                               child.loci.size(), 7);
+                                               cg.diploid.loci.size(), 7);
         if (sh % 1000 < static_cast<std::uint64_t>(struct_p)) {
             const std::uint64_t sh2 = heredity_hash(w.world_seed, actor->id,
                                                     partner->id, tick,
-                                                    child.loci.size(), 8);
-            if ((sh2 & 1) && child.loci.size() > 1) {
+                                                    cg.diploid.loci.size(), 8);
+            if ((sh2 & 1) && cg.diploid.loci.size() > 1) {
                 const std::size_t idx =
-                    static_cast<std::size_t>(sh2 % child.loci.size());
-                const PropId lost = child.loci[idx].first;
-                child.loci.erase(child.loci.begin() +
-                                 static_cast<std::ptrdiff_t>(idx));
+                    static_cast<std::size_t>(sh2 % cg.diploid.loci.size());
+                const PropId lost = cg.diploid.loci[idx].prop;
+                cg.diploid.loci.erase(cg.diploid.loci.begin() +
+                                      static_cast<std::ptrdiff_t>(idx));
+                child.loci.erase(std::remove_if(child.loci.begin(),
+                                                child.loci.end(),
+                                                [&](const auto& pr) {
+                                                    return pr.first == lost;
+                                                }),
+                                 child.loci.end());
                 const PropertyDef* ld = w.props.find(lost);
                 struct_note = "locus loss: " + (ld ? ld->name : "?");
             } else {
@@ -495,7 +497,7 @@ PredictionResult BiologyModel::predict(const World& w,
                 if (sp) {
                     std::vector<PropId> pool;
                     for (const PropId g : sp->genes)
-                        if (!child.get(g)) pool.push_back(g);
+                        if (!cg.diploid.get(g)) pool.push_back(g);
                     if (!pool.empty()) {
                         const PropId np = pool[sh2 % pool.size()];
                         const PropertyDef* pd = w.props.find(np);
@@ -507,6 +509,9 @@ PredictionResult BiologyModel::predict(const World& w,
                                 static_cast<std::uint64_t>(pd->hi - pd->lo + 1));
                         else
                             allele = w.prop_int(*actor, np, 0);
+                        cg.diploid.set(np, allele, allele, diploid_dom(np));
+                        if (pd && pd->has_range)
+                            allele = std::clamp<std::int64_t>(allele, pd->lo, pd->hi);
                         child.set(np, allele);
                         struct_note = "locus gain: " +
                                       (pd ? pd->name : "?");
@@ -526,6 +531,10 @@ PredictionResult BiologyModel::predict(const World& w,
     s.pos = {(actor->pos.x + partner->pos.x) / 2,
              (actor->pos.y + partner->pos.y) / 2};
     s.genome = child;
+    s.diploid = cg.diploid;
+    // Emergent speciation: spawn-commit registers a derived SpeciesDef when
+    // the child's locus set matches no existing schema.
+    s.allow_speciation = true;
     // Developmental baseline: the newborn expresses its species template —
     // every NON-gene prop (circulation, thermoregulation, vocal tract,
     // tradecraft, max_energy...) exactly like a genesis founder does.
@@ -613,6 +622,48 @@ PredictionResult BiologyModel::predict(const World& w,
     // used to mean "free actions forever").
     if (energy_p != kNoProp)
         s.props.set(energy_p, Value::integer(litter));
+    // ---- diploid outcome markers ---------------------------------------------
+    // Hybrid-zone offspring (mule-like) are born sterile; outcrossed
+    // compatible pairs get the heterosis flag; every child records its
+    // genetic distance and inbreeding coefficient for the inspector.
+    {
+        const PropId gd_p = prop_id(w, "genetic_distance");
+        if (gd_p != kNoProp)
+            s.props.set(gd_p, Value::integer(cg.distance));
+        const PropId f_p = prop_id(w, "inbreeding_f");
+        if (f_p != kNoProp)
+            s.props.set(f_p, Value::integer(cg.inbreeding));
+        if (cg.sterile && fert_p != kNoProp)
+            s.props.set(fert_p, Value::integer(0));
+        if (cg.vigor) {
+            const PropId hv_p = prop_id(w, "hybrid_vigor");
+            if (hv_p != kNoProp) s.props.set(hv_p, Value::boolean(true));
+            // bounded vitality bonus: +10% energy ceiling (integer permille)
+            const PropId me_p = prop_id(w, "max_energy");
+            if (me_p != kNoProp) {
+                const PropertyDef* mpd = w.props.find(me_p);
+                const std::int64_t cur = mpd && mpd->has_range
+                    ? std::clamp<std::int64_t>(
+                          s.props.get(me_p) ? s.props.get(me_p)->i : mpd->lo,
+                          mpd->lo, mpd->hi)
+                    : (s.props.get(me_p) ? s.props.get(me_p)->i : 500000);
+                const std::int64_t nv = cur + cur / 10;
+                s.props.set(me_p, Value::integer(
+                    mpd && mpd->has_range ? std::min(nv, mpd->hi) : nv));
+            }
+        }
+        // Inbreeding depression: F >= 250 permille (0.25) scales fertility
+        // down proportionally (up to -60%) — hidden deleterious load
+        // expresses through reduced fecundity, the classic signature.
+        if (!cg.sterile && cg.inbreeding >= 250 && fert_p != kNoProp) {
+            const Value* fv = s.props.get(fert_p);
+            const std::int64_t f0 = fv ? fv->i : 0;
+            const std::int64_t dep =
+                std::min<std::int64_t>(600, cg.inbreeding * 2);
+            s.props.set(fert_p, Value::integer(
+                f0 * (1000 - dep) / 1000));
+        }
+    }
     // Phase 10.4 passive immunity: the mother passes up to 2 of her
     // strongest cleared-antigen signatures to the newborn as temporary
     // immune memory — not heritable alleles, a borrowed shield that fades
@@ -657,7 +708,12 @@ PredictionResult BiologyModel::predict(const World& w,
     r.ticks = ctx.parameters.ticks > 0 ? ctx.parameters.ticks : 4;
     r.notes.push_back("offspring genome: " +
                       std::to_string(child.loci.size()) + " loci, mutation_rate=" +
-                      std::to_string(mut) + (struct_note.empty() ? "" : "; " + struct_note));
+                      std::to_string(mut) +
+                      " dist=" + std::to_string(cg.distance) +
+                      " F=" + std::to_string(cg.inbreeding) +
+                      (cg.sterile ? " sterile-hybrid" : "") +
+                      (cg.vigor ? " vigor" : "") +
+                      (struct_note.empty() ? "" : "; " + struct_note));
     return r;
 }
 

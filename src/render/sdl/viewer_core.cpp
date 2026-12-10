@@ -1210,6 +1210,37 @@ namespace simlab_viewer {
                         set_possess(sp_last_spawn);
                     else status_msg = "No spawned founder to inhabit";
                 }
+                if (lab_possess_next != kNoEntity) {
+                    const EntityId fid = lab_possess_next;
+                    lab_possess_next = kNoEntity;
+                    if (w.find(fid)) set_possess(fid);
+                }
+                // compatible-mate highlight: ring organisms genetically
+                // close to the inspected specimen (diploid distance <
+                // fertile tier, low inbreeding) within 800 world units.
+                if (mate_highlight && selected != kNoEntity &&
+                    (frames % 20 == 3 || c_mates.empty())) {
+                    c_mates.clear();
+                    const Entity* sel = w.find(selected);
+                    if (sel && sel->alive && !sel->genome.loci.empty()) {
+                        const DiploidView sv = diploid_view(*sel);
+                        w.spatial.for_each_within(sel->pos, 800, [&](EntityId oid) {
+                            if (oid == selected || c_mates.size() >= 24) return;
+                            const Entity* oe = w.find(oid);
+                            if (!oe || !oe->alive || oe->genome.loci.empty()) return;
+                            if (oe->kind_name != sel->kind_name) return;
+                            const DiploidView ov = diploid_view(*oe);
+                            if (genetic_distance_permille(w, sv.loci, ov.loci)
+                                    >= kGenDistFertile) return;
+                            if (child_inbreeding_permille(w, selected, oid) >= 400)
+                                return;
+                            char lb[64];
+                            std::snprintf(lb, sizeof lb, "%s-var?",
+                                          oe->kind_name.c_str());
+                            c_mates.push_back({oe->pos, lb, 220});
+                        });
+                    }
+                } else if (!mate_highlight) c_mates.clear();
                 if (avatar != kNoEntity) {
                     c_av_verbs.clear(); c_av_line.clear();
                     const Entity* ae = w.find(avatar);
@@ -1381,6 +1412,7 @@ namespace simlab_viewer {
             }
             ui_inspector(); ui_player(); ui_journal(); ui_successor(); ui_toast(); ui_ticker();
             draw_ghosts();
+            draw_mates();
             ui_species_studio();
             if (!show_journal) ui_word_editor();
         }

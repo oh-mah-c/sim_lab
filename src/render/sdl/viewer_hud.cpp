@@ -893,6 +893,27 @@ namespace simlab_viewer {
                     if (tv) insp.traits.emplace_back(tn, value_str(*tv));
                 }
             }
+            // ---- diploid pedigree readout (genetics layer) -------------------
+            {
+                auto gp = [&](const char* n) {
+                    const PropertyDef* d = w.props.find_name(n);
+                    return d ? w.prop_of(*e, d->id) : nullptr;
+                };
+                if (const Value* v = gp("genetic_distance"))
+                    insp.traits.emplace_back("genetic distance",
+                        std::to_string(v->i) + " permille");
+                if (const Value* v = gp("inbreeding_f"))
+                    insp.traits.emplace_back("inbreeding F",
+                        std::to_string(v->i / 10) + "." +
+                        std::to_string(v->i % 10) + "%");
+                if (const Value* v = gp("hybrid_vigor"); v && v->b)
+                    insp.traits.emplace_back("hybrid vigor", "F1 heterosis");
+                const DiploidView dv = diploid_view(*e);
+                insp.traits.emplace_back("genotype",
+                    std::to_string(dv.loci.size()) + " diploid loci");
+                if (const Value* f = gp("fertility"); f && f->i == 0)
+                    insp.traits.emplace_back("fertility", "STERILE hybrid");
+            }
             // ---- mind-reader digest: everything Qwen needs to voice the
             // NPC in first person (built under lock, consumed by the
             // inspector's Ask button — display-only, never serialized)
@@ -1070,6 +1091,18 @@ namespace simlab_viewer {
                 }
                 if (insp.n_parents || insp.n_children)
                     ImGui::TextDisabled("parents %lld   offspring %lld", insp.n_parents, insp.n_children);
+                // cross-breed lab sampling + compatible-mate highlight
+                if (ImGui::SmallButton("Sample -> Lab A")) {
+                    lab_a = selected; lab_a_name = insp.head; lab_status.clear();
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Sample -> Lab B")) {
+                    lab_b = selected; lab_b_name = insp.head; lab_status.clear();
+                }
+                ImGui::SameLine();
+                ImGui::Checkbox("mates", &mate_highlight);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("ring genetically compatible mates nearby");
                 // needs bars
                 for (const auto& [label, nv] : insp.needs) {
                     const float frac = nv.second > 0 ? std::clamp(float(nv.first) / float(nv.second), 0.f, 1.f) : 0.f;
@@ -1424,6 +1457,32 @@ namespace simlab_viewer {
             sp_prop_genable[pd.id] =
                 (pd.type == ValType::Integer || pd.type == ValType::Fixed) ? 1 : 0;
         }
+        // Cross-breed lab readout: diploid distance / inbreeding / tier of
+        // the two sampled specimens (read-only, under the world lock).
+        lab_ro = LabReadout{};
+        const Entity* pa = w.find(lab_a);
+        const Entity* pb = w.find(lab_b);
+        if (pa && pb && pa->alive && pb->alive &&
+            !pa->genome.loci.empty() && !pb->genome.loci.empty()) {
+            const DiploidView va = diploid_view(*pa);
+            const DiploidView vb = diploid_view(*pb);
+            lab_ro.valid = true;
+            lab_ro.loci_a = static_cast<int>(va.loci.size());
+            lab_ro.loci_b = static_cast<int>(vb.loci.size());
+            lab_ro.distance = genetic_distance_permille(w, va.loci, vb.loci);
+            lab_ro.inbreeding = child_inbreeding_permille(w, lab_a, lab_b);
+            lab_ro.sterile = lab_ro.distance >= kGenDistFertile &&
+                             lab_ro.distance < kGenDistSterile;
+            lab_ro.vigor = lab_ro.distance >= kGenDistVigorLo &&
+                           lab_ro.distance < kGenDistFertile &&
+                           lab_ro.inbreeding < 250;
+            lab_ro.incompatible = lab_ro.distance >= kGenDistSterile;
+            lab_ro.note = lab_ro.incompatible
+                ? "incompatible — requires gene splicing"
+                : lab_ro.sterile ? "sterile hybrid — F1 born with fertility 0"
+                : lab_ro.vigor ? "fertile match — hybrid vigor expected"
+                : "fertile match";
+        }
     }
 
     namespace {
@@ -1726,6 +1785,60 @@ namespace simlab_viewer {
             ImGui::SameLine();
             if (ImGui::SmallButton("add") && sp_add_verb > 0)
                 sp_def.innate.push_back(kVerbs[sp_add_verb]);
+        }
+
+        // ---- Cross-Breed Lab ---------------------------------------------------
+        if (ImGui::CollapsingHeader("Cross-Breed Lab", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto slot_lbl = [](EntityId id, const std::string& nm) {
+                if (id == kNoEntity) return std::string("(empty — sample in Inspector)");
+                return nm.empty() ? ("#" + std::to_string(id)) : nm;
+            };
+            ImGui::Text("A: %s", slot_lbl(lab_a, lab_a_name).c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("clear A")) { lab_a = kNoEntity; lab_a_name.clear(); }
+            ImGui::Text("B: %s", slot_lbl(lab_b, lab_b_name).c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("clear B")) { lab_b = kNoEntity; lab_b_name.clear(); }
+            if (lab_ro.valid) {
+                ImGui::Text("distance %lld   inbreeding F %lld%%   loci %d + %d",
+                            lab_ro.distance, lab_ro.inbreeding / 10,
+                            lab_ro.loci_a, lab_ro.loci_b);
+                const ImVec4 col = lab_ro.incompatible ? ImVec4(1.f, 0.4f, 0.4f, 1.f)
+                    : lab_ro.sterile ? ImVec4(1.f, 0.8f, 0.3f, 1.f)
+                    : ImVec4(0.5f, 1.f, 0.5f, 1.f);
+                ImGui::TextColored(col, "%s", lab_ro.note.c_str());
+            } else {
+                ImGui::TextDisabled("sample two living organisms via the Inspector");
+            }
+            const bool can_breed = lab_a != kNoEntity && lab_b != kNoEntity &&
+                                   lab_ro.valid && !lab_ro.incompatible;
+            const bool rel = ImGui::Button("Breed & Release F1");
+            ImGui::SameLine();
+            const bool poss = ImGui::Button("Breed & Possess F1");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("release a litter, then inhabit the first F1");
+            if ((rel || poss) && (!can_breed)) {
+                lab_status = "need two compatible sampled parents";
+            } else if (rel || poss) {
+                const EntityId pa = lab_a, pb = lab_b;
+                const Vec2 pp{static_cast<std::int32_t>(cam.cx),
+                              static_cast<std::int32_t>(cam.cy)};
+                post([this, pa, pb, pp, poss] {
+                    auto r = w.cross_breed(pa, pb, pp, 2);
+                    if (r.ok) {
+                        lab_status = "F1 x" + std::to_string(r.spawned.size()) +
+                            " dist=" + std::to_string(r.distance) +
+                            (r.sterile ? " sterile" : "") +
+                            (r.vigor ? " vigor" : "");
+                        if (poss && !r.spawned.empty())
+                            lab_possess_next = r.spawned.front();
+                    } else {
+                        lab_status = "breed failed: " + r.failure;
+                    }
+                    status_msg = lab_status;
+                });
+            }
+            if (!lab_status.empty()) ImGui::TextDisabled("%s", lab_status.c_str());
         }
 
         ImGui::Separator();
