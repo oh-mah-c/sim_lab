@@ -2,6 +2,12 @@
 #ifdef __ANDROID__
 #include <SDL3/SDL_system.h>
 #endif
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace simlab_viewer {
 
@@ -52,8 +58,15 @@ namespace simlab_viewer {
     std::string Viewer::llm_resolve(const std::string& rel) {
         if (std::filesystem::exists(rel)) return rel;
         std::error_code ec;
-        const std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-        if (ec) return rel;
+        std::filesystem::path exe;
+#ifdef _WIN32
+        char buf[MAX_PATH];
+        const DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) exe = buf;
+#else
+        exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+#endif
+        if (exe.empty()) return rel;
         for (const char* up : {"..", "../.."}) {
             const std::filesystem::path p = exe.parent_path() / up / rel;
             if (std::filesystem::exists(p)) return p.string();

@@ -119,9 +119,13 @@ enum Lens { kNatural = 0, kEpidemic, kEconomy, kPolitics, kSacred, kMilitary, kE
 inline const char* kLensName[] = {"1 Natural", "2 Epidemiology", "3 Economy", "4 Politics", "5 Sacred", "6 Military", "7 Ecology"};
 
 inline std::size_t rss_kb() {
+#ifdef _WIN32
+    return 0;
+#else
     std::ifstream f("/proc/self/status"); std::string l;
     while (std::getline(f, l)) if (l.rfind("VmRSS:", 0) == 0) return std::stoul(l.substr(6));
     return 0;
+#endif
 }
 
 inline void set_color(SDL_Renderer* r, std::uint32_t c, int a = -1) {

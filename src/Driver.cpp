@@ -1713,6 +1713,7 @@ bool autonomous_cycle_step(World& w, DriverState* st, DriverTally* tally,
 // feeds back into simulation state.
 static void print_census_tick(const World& w, std::int64_t cycle) {
     std::int64_t rss_kb = -1;
+#ifndef _WIN32
     if (std::ifstream f("/proc/self/status"); f) {
         std::string line;
         while (std::getline(f, line))
@@ -1721,6 +1722,7 @@ static void print_census_tick(const World& w, std::int64_t cycle) {
                 break;
             }
     }
+#endif
     std::int64_t alive = 0;
     for (const auto& e : w.entities) if (e->alive) ++alive;
     std::int64_t nconsume = 0, nrepro = 0, nmove = 0;

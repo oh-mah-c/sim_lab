@@ -11,7 +11,19 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+static void* dlopen(const char* p, int) { return (void*)LoadLibraryA(p); }
+static void* dlsym(void* h, const char* n) { return (void*)GetProcAddress((HMODULE)h, n); }
+static int dlclose(void* h) { return FreeLibrary((HMODULE)h) ? 0 : -1; }
+#define RTLD_NOW 0
+#define RTLD_LOCAL 0
+#else
 #include <dlfcn.h>
+#endif
 #include <mutex>
 #include <string>
 #include <thread>
@@ -77,6 +89,11 @@ struct LlamaApi {
             static const char* kDeps[] = {
                 "libgomp.so.1", "libggml-base.so.1", "libggml-cpu.so.1",
                 "libggml.so.1",
+#ifdef _WIN32
+                "libomp.dll", "libggml.dll", "libggml-base.dll",
+                "libggml-cpu.dll", "ggml.dll", "ggml-base.dll",
+                "ggml-cpu.dll",
+#endif
             };
             for (const char* n : kDeps) {
                 std::string dp = dir + "/" + n;
@@ -86,6 +103,9 @@ struct LlamaApi {
         }
         static const char* kNames[] = {
             "libllama.so", "libllama.so.1", "libllama.so.0",
+#ifdef _WIN32
+            "libllama.dll", "llama.dll",
+#endif
         };
         for (const char* n : kNames) {
             std::string p = dir.empty() ? n : dir + "/" + n;
