@@ -663,7 +663,8 @@ namespace simlab_viewer {
 
     // ---- action bar (bottom-left): powers, or the possessed body's verbs ----
     void Viewer::ui_player() {
-        ImGui::SetNextWindowPos(ImVec2(10, float(win_h) - 10), ImGuiCond_Always, ImVec2(0, 1));
+        ImGui::SetNextWindowPos(ui_anchor_pos(UiAnchor::BottomLeft, ImVec2(0, 0)),
+                                ImGuiCond_Always, ImVec2(0, 1));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 8));
         ImGui::Begin("##actions", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);

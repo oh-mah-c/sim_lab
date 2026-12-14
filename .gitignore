@@ -26,3 +26,8 @@ itch_upload/
 
 # windows cross-build artifacts
 windows-build/
+build-win/
+compile_commands.json
+build-lsp/
+tools/zig-cxx.exe
+tools/*.pdb

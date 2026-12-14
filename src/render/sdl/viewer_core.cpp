@@ -172,7 +172,7 @@ namespace simlab_viewer {
         if (aux_rt) SDL_DestroyTexture(aux_rt);
         aux_rt = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, win_w, win_h);
         SDL_SetTextureBlendMode(aux_rt, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
-        aux_ok[0] = aux_ok[1] = false;
+        aux_ok[0] = false;
         ui_dirty = true;
     }
 
@@ -188,7 +188,40 @@ namespace simlab_viewer {
         }
         glow = tex.get(glow_sprite);
         SDL_SetTextureBlendMode(glow, SDL_BLENDMODE_ADD);
+        init_ui_art();
         load_rosetta();
+    }
+
+
+    // ---- pixel-art UI kit ----------------------------------------------------
+    std::string Viewer::ui_asset_path(const std::string& name) const {
+        const std::string a = data_dir + "/ui/" + name;
+        std::error_code ec;
+        if (std::filesystem::exists(a, ec)) return a;
+        const std::string b = "assets/ui/" + name;
+        if (std::filesystem::exists(b, ec)) return b;
+        return a;
+    }
+
+
+    SDL_Texture* Viewer::ui_tex(const std::string& name) {
+        const auto it = ui_art.find(name);
+        return it == ui_art.end() ? nullptr : it->second;
+    }
+
+
+    void Viewer::init_ui_art() {
+        static const char* k[] = {"panel.png", "buttons.png", "emblem.png"};
+        for (const char* n : k) {
+            SDL_Surface* s = SDL_LoadSurface(ui_asset_path(n).c_str());
+            if (!s) continue;                     // kit is optional — flat fallback
+            SDL_Texture* t = SDL_CreateTextureFromSurface(ren, s);
+            SDL_DestroySurface(s);
+            if (!t) continue;
+            SDL_SetTextureScaleMode(t, SDL_SCALEMODE_NEAREST);
+            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+            ui_art[n] = t;
+        }
     }
 
 
@@ -484,13 +517,17 @@ namespace simlab_viewer {
             const SDL_Keycode k = e.key.key;
             if (k == SDLK_ESCAPE) {
                 if (tool != kToolNone) { tool = kToolNone; dragging = false; return; }
+                if (console_tab >= 0) { console_tab = -1; return; }
                 if (!in_menu) { if (has_game) open_menu(kPause); }
                 else if (screen == kPause) close_menu();
                 else if (screen != kTitle) screen = has_game ? kPause : kTitle;
                 return;
             }
             if (k == SDLK_F5) { save_slot(1); return; }
-            if (k == SDLK_J) { show_journal = !show_journal; return; }
+            if (k == SDLK_J) {   // Journal = Console tab 0 (toggle)
+                if (console_tab == 0) console_tab = -1; else open_console(0);
+                return;
+            }
             if (k == SDLK_B) { show_badges = !show_badges; return; }
             if (k == SDLK_V && has_game) { toggle_view3d(); return; }
             if (k == SDLK_P) {                 // possess selected / release
@@ -1340,8 +1377,9 @@ namespace simlab_viewer {
                     }
                 }
                 if (show_inspector && (frames % 10 == 1 || insp.id != selected)) build_inspector();
-                if (show_species_studio && (frames % 600 == 1 || sp_cache_tick != c_tick)) build_species_studio();
-                if (show_codex && (frames % 60 == 1 || c_codex.empty())) build_codex();
+                if (console_tab == 3 && (frames % 600 == 1 || sp_cache_tick != c_tick)) build_species_studio();
+                if ((console_tab == 3 || console_tab == 4) && frames % 10 == 1) build_lab_readout();
+                if (console_tab == 1 && (frames % 60 == 1 || c_codex.empty())) build_codex();
                 const std::uint64_t key = (c_tick / 240) * 16 + std::uint64_t(lens);
                 if (!globe && !is_planet() && (key != ground_key || !ground)) { build_ground(); ground_key = key; }
             } else if (frames % 8 == 0) {
@@ -1410,31 +1448,28 @@ namespace simlab_viewer {
                     status_msg = "Mind-reader timed out";
                 }
             }
-            ui_inspector(); ui_player(); ui_journal(); ui_successor(); ui_toast(); ui_ticker();
+            ui_inspector(); ui_player(); ui_successor(); ui_toast(); ui_ticker();
             draw_ghosts();
             draw_mates();
-            ui_species_studio();
-            if (!show_journal) ui_word_editor();
-        }
-        if (!in_menu) {
-            if (!(skip & 8) && !(skip & 128)) ui_atlas();
-            if (!(skip & 8) && !(skip & 256)) ui_codex();
+            ui_console();
+            ui_word_editor();
         }
         t_ui = ms(t);
         t = clk::now();
         ImGui::Render();
         ImDrawData* dd = ImGui::GetDrawData();
         static const bool ui_direct = std::getenv("SIMLAB_VSKIP") && (std::atoi(std::getenv("SIMLAB_VSKIP")) & 64);
-        // Heavy reference windows (Atlas gallery, Chronicle codex) cost ~25 ms
-        // to software-rasterize, so their draw lists go to a separate cached
-        // layer refreshed ~7.5x/s (or on any UI event) and blitted back at the
-        // window rect captured at rasterize time. HUD stays cheap + live.
-        ImGuiWindow* aux_win[2] = {
-            ImGui::FindWindowByName("Data Atlas Gallery (generated from data/*.txt)"),
-            ImGui::FindWindowByName("Chronicle & Rosetta Codex")};
-        ImDrawList* slow[2] = {nullptr, nullptr};
-        int slow_idx[2] = {-1, -1}, n_slow = 0;
-        for (int i = 0; i < 2; ++i)
+        // Heavy reference tabs (Codex=1, Atlas=2 inside the Console window)
+        // cost ~25 ms to software-rasterize, so while one is selected the whole
+        // Console draw list goes to a separate cached layer refreshed ~7.5x/s
+        // (or on any UI event) and blitted back at the window rect captured at
+        // rasterize time. HUD and the cheap tabs stay live every frame.
+        const bool console_slow = (console_tab == 1 || console_tab == 2);
+        ImGuiWindow* aux_win[1] = {
+            console_slow ? ImGui::FindWindowByName("Console") : nullptr};
+        ImDrawList* slow[1] = {nullptr};
+        int slow_idx[1] = {-1}, n_slow = 0;
+        for (int i = 0; i < 1; ++i)
             if (aux_win[i] && aux_win[i]->DrawList &&
                 std::find(dd->CmdLists.begin(), dd->CmdLists.end(), aux_win[i]->DrawList) != dd->CmdLists.end()) {
                 slow[n_slow] = aux_win[i]->DrawList; slow_idx[n_slow] = i; ++n_slow;
@@ -1495,7 +1530,7 @@ namespace simlab_viewer {
                 }
             }
             SDL_RenderTexture(ren, ui_rt, nullptr, nullptr);
-            for (int i = 0; i < 2; ++i) if (aux_ok[i] && aux_win[i] && aux_win[i]->DrawList &&
+            for (int i = 0; i < 1; ++i) if (aux_ok[i] && aux_win[i] && aux_win[i]->DrawList &&
                 std::find(dd->CmdLists.begin(), dd->CmdLists.end(), aux_win[i]->DrawList) != dd->CmdLists.end()) {
                 SDL_FRect src{aux_rect[i][0], aux_rect[i][1], aux_rect[i][2], aux_rect[i][3]}, dst = src;
                 SDL_RenderTexture(ren, aux_rt, &src, &dst);

@@ -2,6 +2,47 @@
 
 namespace simlab_viewer {
 
+namespace {
+
+// Pixel-art blit helpers: draw a sub-rect of an SDL_Texture through ImGui's
+// draw list (ImTextureRef wraps the raw SDL_Texture* for the SDL3 backend).
+ImTextureRef ui_ref(SDL_Texture* t) {
+    return ImTextureRef((ImTextureID)(intptr_t)t);
+}
+
+void blit_uv(ImDrawList* dl, SDL_Texture* t, float tw, float th,
+             float sx, float sy, float sw, float sh, ImVec2 pmin, ImVec2 pmax) {
+    dl->AddImage(ui_ref(t), pmin, pmax,
+                 ImVec2(sx / tw, sy / th), ImVec2((sx + sw) / tw, (sy + sh) / th));
+}
+
+// 9-slice stretch: `bsrc` px border in source space maps to `bdst` px on
+// screen; the middle tiles/stretches. Used for the carved wooden panel.
+void blit_9slice(ImDrawList* dl, SDL_Texture* t, ImVec2 pmin, ImVec2 pmax,
+                 float bsrc, float bdst) {
+    float tw = 0, th = 0;
+    SDL_GetTextureSize(t, &tw, &th);
+    const float w = pmax.x - pmin.x, h = pmax.y - pmin.y;
+    const float bx = std::min(bdst, w * 0.45f), by = std::min(bdst, h * 0.45f);
+    const float mx = pmin.x + bx, my = pmin.y + by;
+    const float Mx = pmax.x - bx, My = pmax.y - by;
+    const float sx[3] = {0.f, bsrc, tw - bsrc};
+    const float sw[3] = {bsrc, tw - 2 * bsrc, bsrc};
+    const float sy[3] = {0.f, bsrc, th - bsrc};
+    const float sh[3] = {bsrc, th - 2 * bsrc, bsrc};
+    const float dx[3] = {pmin.x, mx, Mx};
+    const float dy[3] = {pmin.y, my, My};
+    const float dw[3] = {bx, Mx - mx, bx};
+    const float dh[3] = {by, My - my, by};
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i)
+            if (dw[i] > 0.5f && dh[j] > 0.5f)
+                blit_uv(dl, t, tw, th, sx[i], sy[j], sw[i], sh[j],
+                        ImVec2(dx[i], dy[j]), ImVec2(dx[i] + dw[i], dy[j] + dh[j]));
+}
+
+}  // namespace
+
 
     void Viewer::ui_topbar() {
         ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
@@ -63,15 +104,25 @@ namespace simlab_viewer {
             }
         }
         // right cluster
-        const float right = 150 + 8 + 74 + 8 + 66 + 8 + 66 + 12;
+        const float right = 150 + 8 + 74 + 8 + 56 + 8 + 66 + 8 + 66 + 12;
         ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12, float(win_w) - right));
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.45f, 0.68f, 0.92f, 1));
         ImGui::ProgressBar(float(journal.resonance) / float(std::max<std::int64_t>(1, journal.resonance_max)), ImVec2(150, 0),
                            ("Resonance " + std::to_string(journal.resonance)).c_str());
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Your power as Patron. Grows when your people live through great moments.");
-        ImGui::SameLine(); if (ImGui::Button("Journal", ImVec2(74, 0))) show_journal = !show_journal;
+        ImGui::SameLine();
+        const bool jrn_on = console_tab == 0;
+        if (jrn_on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.52f, 0.22f, 1));
+        if (ImGui::Button("Journal", ImVec2(74, 0))) { if (jrn_on) console_tab = -1; else open_console(0); }
+        if (jrn_on) ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Rosetta lexicon, chronicle, legends, notes (J)");
+        ImGui::SameLine();
+        const bool lab_on = console_tab == 4;
+        if (lab_on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.52f, 0.22f, 1));
+        if (ImGui::Button("Lab", ImVec2(56, 0))) { if (lab_on) console_tab = -1; else open_console(4); }
+        if (lab_on) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cross-Breed Lab: sample two creatures and breed an F1 hybrid");
         ImGui::SameLine(); if (ImGui::Button("View", ImVec2(66, 0))) ImGui::OpenPopup("view");
         ImGui::SameLine(); if (ImGui::Button("Menu", ImVec2(66, 0))) open_menu(kPause);
         if (ImGui::BeginPopup("view")) {
@@ -88,10 +139,15 @@ namespace simlab_viewer {
             ImGui::Checkbox("Inspector on selection", &show_inspector);
             ImGui::Checkbox("Thought badges (B)", &show_badges);
             ImGui::Checkbox("Event ticker", &show_ticker);
-            ImGui::Checkbox("Field journal (chronicle)", &show_journal);
-            ImGui::Checkbox("Chronicle & Rosetta codex", &show_codex);
-            ImGui::Checkbox("Sprite atlas", &show_atlas);
-            ImGui::Checkbox("Species Studio", &show_species_studio);
+            auto tabbox = [&](const char* label, int tab) {
+                bool on = console_tab == tab;
+                if (ImGui::Checkbox(label, &on)) { if (on) open_console(tab); else console_tab = -1; }
+            };
+            tabbox("Console: Field journal (J)", 0);
+            tabbox("Console: Chronicle & Rosetta codex", 1);
+            tabbox("Console: Sprite atlas", 2);
+            tabbox("Console: Species Studio", 3);
+            tabbox("Console: Cross-Breed Lab", 4);
             ImGui::Checkbox("Performance stats", &show_perf);
             ImGui::Separator();
             if (ImGui::MenuItem(view3d ? "2D top-down view" : "3D voxel view", "V")) toggle_view3d();
@@ -102,7 +158,7 @@ namespace simlab_viewer {
         ImGui::End();
         ImGui::PopStyleVar(2);
         if (show_perf) {
-            ImGui::SetNextWindowPos(ImVec2(10, 48), ImGuiCond_Always);
+            ImGui::SetNextWindowPos(ui_anchor_pos(UiAnchor::TopLeft, ImVec2(0, 0)), ImGuiCond_Always);
             ImGui::SetNextWindowBgAlpha(0.6f);
             ImGui::Begin("##perf", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                             ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
@@ -120,7 +176,9 @@ namespace simlab_viewer {
         if (toast_msg.empty() || age > 4.5) return;
         const float a = float(std::clamp(4.5 - age, 0.0, 1.0));
         const ImVec2 sz = ImGui::CalcTextSize(toast_msg.c_str());
-        ImGui::SetNextWindowPos(ImVec2((win_w - sz.x) * 0.5f - 14, 50), ImGuiCond_Always);
+        const ImVec2 tp = ui_anchor_pos(UiAnchor::TopCenter, ImVec2(sz.x + 28, 44),
+                                        kUiPad + kUiTopbar);
+        ImGui::SetNextWindowPos(tp, ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.85f * a);
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, a);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8);
@@ -139,7 +197,8 @@ namespace simlab_viewer {
     void Viewer::ui_ticker() {
         if (!show_ticker || !has_game || globe || in_menu) return;
         // pinned bottom-left; ~10 wrapped lines max so 240px clears the HUD
-        ImGui::SetNextWindowPos(ImVec2(10, float(win_h) - 240), ImGuiCond_Always);
+        ImGui::SetNextWindowPos(ui_anchor_pos(UiAnchor::BottomLeft, ImVec2(400, 240)),
+                                ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.72f);
         ImGui::Begin("##ticker", nullptr, ImGuiWindowFlags_NoDecoration |
             ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
@@ -213,18 +272,73 @@ namespace simlab_viewer {
 
 
     bool Viewer::big_button(const char* label, bool enabled ) {
+        // Pixel-art button (data/ui/buttons.png: 4 states x 48x24 rows).
+        // InvisibleButton keeps all ImGui interaction (hover/active/disabled,
+        // layout advance); the art + label are blitted into the window draw
+        // list afterwards — nothing else draws between, so order is correct.
+        ImGui::PushID(label);
         ImGui::BeginDisabled(!enabled);
-        const bool r = ImGui::Button(label, ImVec2(-1, 44));
+        const ImVec2 sz(ImGui::GetContentRegionAvail().x, 44.f);
+        const bool clicked = ImGui::InvisibleButton("##artbtn", sz);
         ImGui::EndDisabled();
-        return r && enabled;
+        const bool hov = ImGui::IsItemHovered() && enabled;
+        const bool act = ImGui::IsItemActive() && enabled;
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        SDL_Texture* bt = ui_tex("buttons.png");
+        if (bt) {
+            float tw = 0, th = 0;
+            SDL_GetTextureSize(bt, &tw, &th);
+            const int row = !enabled ? 3 : act ? 2 : hov ? 1 : 0;
+            const float sy = row * 24.f;
+            const float cap = 14.f * (sz.y / 24.f);      // caps scale with height
+            const float midw = sz.x - 2.f * cap;
+            if (midw > 1.f) {
+                blit_uv(dl, bt, tw, th, 0, sy, 14, 24, ImVec2(mn.x, mn.y), ImVec2(mn.x + cap, mx.y));
+                blit_uv(dl, bt, tw, th, 14, sy, 20, 24, ImVec2(mn.x + cap, mn.y), ImVec2(mx.x - cap, mx.y));
+                blit_uv(dl, bt, tw, th, 34, sy, 14, 24, ImVec2(mx.x - cap, mn.y), ImVec2(mx.x, mx.y));
+            }
+        } else {
+            dl->AddRectFilled(mn, mx, enabled ? IM_COL32(74, 50, 26, 255) : IM_COL32(52, 48, 42, 255), 4.f);
+            dl->AddRect(mn, mx, IM_COL32(20, 12, 6, 255), 4.f);
+        }
+        ImFont* font = ImGui::GetFont();
+        const float fs = 20.f;
+        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.f, label);
+        const ImU32 tcol = enabled ? IM_COL32(238, 222, 188, 255) : IM_COL32(150, 140, 122, 255);
+        dl->AddText(font, fs,
+                    ImVec2(mn.x + (sz.x - ts.x) * 0.5f, mn.y + (sz.y - ts.y) * 0.5f), tcol, label);
+        ImGui::PopID();
+        return clicked && enabled;
     }
 
 
     void Viewer::ui_menu() {
-        const float W = 480, H = screen == kTitle ? 330.f : screen == kPause ? 380.f : 520.f;
-        ImGui::SetNextWindowPos(ImVec2((win_w - W) / 2, (win_h - H) / 2), ImGuiCond_Always);
+        const float W = 580, H = screen == kTitle ? 380.f : screen == kPause ? 430.f : 580.f;
+        ImGui::SetNextWindowPos(ui_anchor_pos(UiAnchor::Center, ImVec2(W, H)), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(W, H), ImGuiCond_Always);
+        // the carved panel's border is ~24 px on screen — pad content well
+        // inside it and give the 44 px buttons room to breathe
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(30, 24));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 12));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
         ImGui::Begin("##menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+        // carved wooden panel backdrop (9-sliced pixel art; flat fallback)
+        {
+            ImDrawList* pdl = ImGui::GetWindowDrawList();
+            const ImVec2 wpos = ImGui::GetWindowPos();
+            const ImVec2 wsize = ImGui::GetWindowSize();
+            if (SDL_Texture* pt = ui_tex("panel.png"))
+                blit_9slice(pdl, pt, wpos, ImVec2(wpos.x + wsize.x, wpos.y + wsize.y), 16.f, 24.f);
+            else
+                pdl->AddRectFilled(wpos, ImVec2(wpos.x + wsize.x, wpos.y + wsize.y),
+                                   IM_COL32(26, 17, 9, 255), 6.f);
+        }
+        // sun emblem + wordmark
+        if (SDL_Texture* et = ui_tex("emblem.png"))
+            ImGui::Image(ui_ref(et), ImVec2(34, 34));
+        ImGui::SameLine(0, 10);
         ImGui::SetWindowFontScale(1.6f);
         ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.45f, 1), "SUNNYWORLD");
         ImGui::SetWindowFontScale(1.0f);
@@ -302,6 +416,8 @@ namespace simlab_viewer {
         }
         if (!status_msg.empty()) ImGui::TextColored(ImVec4(1, 0.85f, 0.5f, 1), "%s", status_msg.c_str());
         ImGui::End();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
     }
 
 
@@ -413,7 +529,9 @@ namespace simlab_viewer {
     // ---- successor choice after the avatar's death ---------------------------
     void Viewer::ui_successor() {
         if (!need_successor) return;
-        ImGui::SetNextWindowPos(ImVec2(win_w * 0.5f - 200, win_h * 0.3f), ImGuiCond_Appearing);
+        ImVec2 sp = ui_anchor_pos(UiAnchor::Center, ImVec2(400, 300));
+        sp.y -= win_h * 0.15f;   // sit above centre, clear of the topbar
+        ImGui::SetNextWindowPos(sp, ImGuiCond_Appearing);
         ImGui::SetNextWindowSize(ImVec2(400, 0), ImGuiCond_Appearing);
         ImGui::Begin("Your vessel has fallen", &need_successor, ImGuiWindowFlags_NoCollapse);
         ImGui::TextWrapped("The soul that walked in %s is dead. The world goes on; if its deeds were great, "
@@ -439,10 +557,8 @@ namespace simlab_viewer {
 
 
     // ---- Field Journal: Rosetta lexicon, chronicle, legends, notes ------------
-    void Viewer::ui_journal() {
-        if (!show_journal) return;
-        ImGui::SetNextWindowSize(ImVec2(620, 520), ImGuiCond_FirstUseEver);
-        // parchment page
+    void Viewer::ui_journal_body() {
+        // parchment page (widget colors; the Console tab supplies the bg)
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.83f, 0.76f, 0.60f, 1));
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.20f, 0.13f, 0.07f, 1));
         ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.42f, 0.33f, 0.22f, 1));
@@ -456,7 +572,6 @@ namespace simlab_viewer {
         ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.70f, 0.60f, 0.42f, 1));
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.47f, 0.27f, 1));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.56f, 0.32f, 1));
-        ImGui::Begin("Field Journal", &show_journal);
         auto tabflag = [&](int i) { return journal_tab_req == i ? ImGuiTabItemFlags_SetSelected : 0; };
         if (ImGui::BeginTabBar("jr")) {
             if (ImGui::BeginTabItem("Rosetta Lexicon", nullptr, tabflag(0))) {
@@ -633,9 +748,7 @@ namespace simlab_viewer {
             ImGui::EndTabBar();
         }
         journal_tab_req = -1;
-        ImGui::End();
         ImGui::PopStyleColor(13);
-        ui_word_editor();
     }
 
 
@@ -1066,8 +1179,10 @@ namespace simlab_viewer {
 
     void Viewer::ui_inspector() {
         if (!show_inspector || selected == kNoEntity || !insp.found) return;   // appears on selection only
-        ImGui::SetNextWindowPos(ImVec2(float(win_w) - 360, 52), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(350, float(std::max(220, win_h - 52 - 250))), ImGuiCond_FirstUseEver);
+        const ImVec2 isz = ui_fit_size(350.f, float(std::max(220.f, win_h - kUiTopbar - 260.f)),
+                                       0.42f, 0.9f);
+        ImGui::SetNextWindowPos(ui_anchor_pos(UiAnchor::TopRight, isz), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(isz, ImGuiCond_FirstUseEver);
         bool open = true;
         ImGui::Begin("Inspector", &open);
         if (!open) { selected = kNoEntity; ImGui::End(); return; }
@@ -1094,10 +1209,14 @@ namespace simlab_viewer {
                 // cross-breed lab sampling + compatible-mate highlight
                 if (ImGui::SmallButton("Sample -> Lab A")) {
                     lab_a = selected; lab_a_name = insp.head; lab_status.clear();
+                    open_console(4);
+                    status_msg = "Sampled into Lab A — press Breed in the Lab tab";
                 }
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Sample -> Lab B")) {
                     lab_b = selected; lab_b_name = insp.head; lab_status.clear();
+                    open_console(4);
+                    status_msg = "Sampled into Lab B — press Breed in the Lab tab";
                 }
                 ImGui::SameLine();
                 ImGui::Checkbox("mates", &mate_highlight);
@@ -1227,10 +1346,7 @@ namespace simlab_viewer {
 
 
 
-    void Viewer::ui_atlas() {
-        if (!show_atlas) return;
-        ImGui::SetNextWindowSize(ImVec2(620, 520), ImGuiCond_FirstUseEver);
-        ImGui::Begin("Data Atlas Gallery (generated from data/*.txt)", &show_atlas);
+    void Viewer::ui_atlas_body() {
         if (ImGui::BeginTabBar("atlas")) {
             if (ImGui::BeginTabItem("Materials")) {
                 int i = 0;
@@ -1296,7 +1412,6 @@ namespace simlab_viewer {
             }
             ImGui::EndTabBar();
         }
-        ImGui::End();
     }
 
 
@@ -1362,10 +1477,7 @@ namespace simlab_viewer {
     }
 
 
-    void Viewer::ui_codex() {
-        if (!show_codex) return;
-        ImGui::SetNextWindowSize(ImVec2(700, 560), ImGuiCond_FirstUseEver);
-        ImGui::Begin("Chronicle & Rosetta Codex", &show_codex);
+    void Viewer::ui_codex_body() {
         if (ImGui::BeginTabBar("cx")) {
             if (ImGui::BeginTabItem("Inscriptions")) {
                 for (const Stone& st : c_stones) {
@@ -1425,7 +1537,6 @@ namespace simlab_viewer {
             }
             ImGui::EndTabBar();
         }
-        ImGui::End();
     }
 
 
@@ -1457,8 +1568,13 @@ namespace simlab_viewer {
             sp_prop_genable[pd.id] =
                 (pd.type == ValType::Integer || pd.type == ValType::Fixed) ? 1 : 0;
         }
-        // Cross-breed lab readout: diploid distance / inbreeding / tier of
-        // the two sampled specimens (read-only, under the world lock).
+    }
+
+    // Cross-breed lab readout: diploid distance / inbreeding / tier of the
+    // two sampled specimens (read-only, under the world lock). Runs on its
+    // own ~6 Hz cadence so slot changes feel instant — much cheaper than a
+    // full studio rebuild.
+    void Viewer::build_lab_readout() {
         lab_ro = LabReadout{};
         const Entity* pa = w.find(lab_a);
         const Entity* pb = w.find(lab_b);
@@ -1503,10 +1619,7 @@ namespace simlab_viewer {
     }
     }
 
-    void Viewer::ui_species_studio() {
-        if (!show_species_studio) return;
-        ImGui::SetNextWindowSize(ImVec2(560, float(std::max(320, win_h - 80))), ImGuiCond_FirstUseEver);
-        if (!ImGui::Begin("Species Studio", &show_species_studio)) { ImGui::End(); return; }
+    void Viewer::ui_species_studio_body() {
 
         // ---- helpers bound to the draft -------------------------------------
         auto sync_prop_txt = [&](const PropertyBag& bag,
@@ -1788,58 +1901,11 @@ namespace simlab_viewer {
         }
 
         // ---- Cross-Breed Lab ---------------------------------------------------
-        if (ImGui::CollapsingHeader("Cross-Breed Lab", ImGuiTreeNodeFlags_DefaultOpen)) {
-            auto slot_lbl = [](EntityId id, const std::string& nm) {
-                if (id == kNoEntity) return std::string("(empty — sample in Inspector)");
-                return nm.empty() ? ("#" + std::to_string(id)) : nm;
-            };
-            ImGui::Text("A: %s", slot_lbl(lab_a, lab_a_name).c_str());
-            ImGui::SameLine();
-            if (ImGui::SmallButton("clear A")) { lab_a = kNoEntity; lab_a_name.clear(); }
-            ImGui::Text("B: %s", slot_lbl(lab_b, lab_b_name).c_str());
-            ImGui::SameLine();
-            if (ImGui::SmallButton("clear B")) { lab_b = kNoEntity; lab_b_name.clear(); }
-            if (lab_ro.valid) {
-                ImGui::Text("distance %lld   inbreeding F %lld%%   loci %d + %d",
-                            lab_ro.distance, lab_ro.inbreeding / 10,
-                            lab_ro.loci_a, lab_ro.loci_b);
-                const ImVec4 col = lab_ro.incompatible ? ImVec4(1.f, 0.4f, 0.4f, 1.f)
-                    : lab_ro.sterile ? ImVec4(1.f, 0.8f, 0.3f, 1.f)
-                    : ImVec4(0.5f, 1.f, 0.5f, 1.f);
-                ImGui::TextColored(col, "%s", lab_ro.note.c_str());
-            } else {
-                ImGui::TextDisabled("sample two living organisms via the Inspector");
-            }
-            const bool can_breed = lab_a != kNoEntity && lab_b != kNoEntity &&
-                                   lab_ro.valid && !lab_ro.incompatible;
-            const bool rel = ImGui::Button("Breed & Release F1");
-            ImGui::SameLine();
-            const bool poss = ImGui::Button("Breed & Possess F1");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("release a litter, then inhabit the first F1");
-            if ((rel || poss) && (!can_breed)) {
-                lab_status = "need two compatible sampled parents";
-            } else if (rel || poss) {
-                const EntityId pa = lab_a, pb = lab_b;
-                const Vec2 pp{static_cast<std::int32_t>(cam.cx),
-                              static_cast<std::int32_t>(cam.cy)};
-                post([this, pa, pb, pp, poss] {
-                    auto r = w.cross_breed(pa, pb, pp, 2);
-                    if (r.ok) {
-                        lab_status = "F1 x" + std::to_string(r.spawned.size()) +
-                            " dist=" + std::to_string(r.distance) +
-                            (r.sterile ? " sterile" : "") +
-                            (r.vigor ? " vigor" : "");
-                        if (poss && !r.spawned.empty())
-                            lab_possess_next = r.spawned.front();
-                    } else {
-                        lab_status = "breed failed: " + r.failure;
-                    }
-                    status_msg = lab_status;
-                });
-            }
-            if (!lab_status.empty()) ImGui::TextDisabled("%s", lab_status.c_str());
-        }
+        // The lab is Console tab 4 (ui_lab_body); this editor only links to it
+        // so the two tools stop competing for space.
+        if (ImGui::Button("Open Cross-Breed Lab")) open_console(4);
+        ImGui::SameLine();
+        ImGui::TextDisabled("sample two creatures, breed an F1 hybrid");
 
         ImGui::Separator();
         // ---- actions -----------------------------------------------------------
@@ -1920,6 +1986,165 @@ namespace simlab_viewer {
                                       static_cast<int>(sp_preview.size() + 1),
                                       ImVec2(-1, 160), ImGuiInputTextFlags_ReadOnly);
         }
+    }
+
+
+    // ---- Cross-Breed Lab -------------------------------------------------------
+    // Console tab: sample two living creatures, check genetic compatibility,
+    // release or possess an F1 hybrid. Slot names and the readout are
+    // viewer-side caches; the breed itself is post()ed to the sim thread
+    // like every other world mutation.
+    void Viewer::ui_lab_body() {
+
+        ImGui::TextWrapped("Click a creature in the world, then set it as parent A or B. "
+                           "The Inspector's Sample buttons do the same thing.");
+        ImGui::Spacing();
+
+        auto slot_name_of = [&](EntityId id, const std::string& nm) {
+            if (id == kNoEntity) return std::string("(empty)");
+            return nm.empty() ? ("#" + std::to_string(id)) : nm;
+        };
+        const std::string sel_name =
+            (insp.id == selected && !insp.head.empty()) ? insp.head
+                                                        : "#" + std::to_string(selected);
+
+        // ---- parent slots -----------------------------------------------------
+        for (int slot = 0; slot < 2; ++slot) {
+            EntityId& s = slot == 0 ? lab_a : lab_b;
+            std::string& nm = slot == 0 ? lab_a_name : lab_b_name;
+            ImGui::PushID(slot);
+            ImGui::Text("%s", slot == 0 ? "Parent A" : "Parent B");
+            ImGui::SameLine(90);
+            ImGui::TextUnformatted(slot_name_of(s, nm).c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Set selected")) {
+                if (selected != kNoEntity) {
+                    s = selected; nm = sel_name; lab_status.clear();
+                    status_msg = std::string("Sampled into Lab ") + (slot == 0 ? "A" : "B");
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear") && s != kNoEntity) {
+                s = kNoEntity; nm.clear(); lab_status.clear();
+            }
+            ImGui::PopID();
+        }
+        ImGui::Spacing();
+
+        // ---- compatibility readout ---------------------------------------------
+        if (lab_ro.valid) {
+            ImGui::Text("genetic distance %lld   inbreeding F %lld%%   loci %d + %d",
+                        lab_ro.distance, lab_ro.inbreeding / 10,
+                        lab_ro.loci_a, lab_ro.loci_b);
+            const ImVec4 col = lab_ro.incompatible ? ImVec4(1.f, 0.4f, 0.4f, 1.f)
+                : lab_ro.sterile ? ImVec4(1.f, 0.8f, 0.3f, 1.f)
+                : ImVec4(0.5f, 1.f, 0.5f, 1.f);
+            ImGui::TextColored(col, "%s", lab_ro.note.c_str());
+        } else if (lab_a != kNoEntity && lab_b != kNoEntity) {
+            ImGui::TextDisabled("one parent is dead or has no genome — resample");
+        } else {
+            ImGui::TextDisabled("sample two living organisms to compare genomes");
+        }
+        ImGui::Spacing();
+
+        // ---- breed ---------------------------------------------------------------
+        const bool can_breed = lab_a != kNoEntity && lab_b != kNoEntity &&
+                               lab_ro.valid && !lab_ro.incompatible;
+        ImGui::BeginDisabled(!can_breed);
+        if (ImGui::Button("Breed & Release F1")) {
+            const EntityId pa = lab_a, pb = lab_b;
+            const Vec2 pp{static_cast<std::int32_t>(cam.cx),
+                          static_cast<std::int32_t>(cam.cy)};
+            post([this, pa, pb, pp] {
+                auto r = w.cross_breed(pa, pb, pp, 2);
+                if (r.ok) {
+                    lab_status = "F1 x" + std::to_string(r.spawned.size()) +
+                        " dist=" + std::to_string(r.distance) +
+                        (r.sterile ? " sterile" : "") +
+                        (r.vigor ? " vigor" : "");
+                } else {
+                    lab_status = "breed failed: " + r.failure;
+                }
+                status_msg = lab_status;
+            });
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Breed & Possess F1")) {
+            const EntityId pa = lab_a, pb = lab_b;
+            const Vec2 pp{static_cast<std::int32_t>(cam.cx),
+                          static_cast<std::int32_t>(cam.cy)};
+            post([this, pa, pb, pp] {
+                auto r = w.cross_breed(pa, pb, pp, 2);
+                if (r.ok) {
+                    lab_status = "F1 x" + std::to_string(r.spawned.size()) +
+                        " dist=" + std::to_string(r.distance) +
+                        (r.sterile ? " sterile" : "") +
+                        (r.vigor ? " vigor" : "") + " — possessing first";
+                    if (!r.spawned.empty()) lab_possess_next = r.spawned.front();
+                } else {
+                    lab_status = "breed failed: " + r.failure;
+                }
+                status_msg = lab_status;
+            });
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(can_breed ? "release a litter, then inhabit the first F1"
+                                        : "need two compatible sampled parents");
+
+        if (!lab_status.empty()) {
+            ImGui::Spacing();
+            ImGui::TextDisabled("%s", lab_status.c_str());
+        }
+    }
+
+
+    // ---- Console: the single tabbed host for info panels ----------------------
+    // Journal | Codex | Atlas | Species Studio | Cross-Breed Lab. Replaces six
+    // separately floating windows; progressive disclosure keeps the world view
+    // clean — only the selected tab's content is submitted to the draw list.
+    void Viewer::open_console(int tab) { console_tab_req = tab; }
+
+    void Viewer::ui_console() {
+        const int sel_req = console_tab_req;
+        console_tab_req = -1;
+        if (console_tab < 0 && sel_req < 0) return;
+        if (console_tab < 0) console_tab = sel_req;
+        static const char* kTabs[] = {"Journal", "Codex", "Atlas", "Species Studio", "Lab"};
+        const ImVec2 sz = ui_fit_size(760.f, float(std::max(420.f, win_h - kUiTopbar - 2 * kUiPad)), 0.72f);
+        ImGui::SetNextWindowPos(ui_anchor_pos(UiAnchor::Center, sz), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(sz, ImGuiCond_FirstUseEver);
+        bool open = true;
+        if (!ImGui::Begin("Console", &open, ImGuiWindowFlags_NoCollapse)) { ImGui::End(); return; }
+        if (!open) console_tab = -1;
+        int active = -1;
+        if (ImGui::BeginTabBar("console", ImGuiTabBarFlags_FittingPolicyScroll)) {
+            for (int t = 0; t < 5; ++t) {
+                // SetSelected only for a pending request — passing it every
+                // frame would fight the user's clicks and pin the tab.
+                const ImGuiTabItemFlags fl = t == sel_req ? ImGuiTabItemFlags_SetSelected : 0;
+                if (!ImGui::BeginTabItem(kTabs[t], nullptr, fl)) continue;
+                active = t;
+                switch (t) {
+                    case 0: {
+                        // parchment page behind the journal's widget colors
+                        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.83f, 0.76f, 0.60f, 1));
+                        ImGui::BeginChild("##jrbg", ImVec2(0, 0), ImGuiChildFlags_None);
+                        ui_journal_body();
+                        ImGui::EndChild();
+                        ImGui::PopStyleColor();
+                        break;
+                    }
+                    case 1: ui_codex_body(); break;
+                    case 2: ui_atlas_body(); break;
+                    case 3: ui_species_studio_body(); break;
+                    case 4: ui_lab_body(); break;
+                }
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+        if (active >= 0) console_tab = active;   // track clicks/keyboard nav
         ImGui::End();
     }
 

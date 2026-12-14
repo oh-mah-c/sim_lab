@@ -117,6 +117,7 @@ int main(int argc, char** argv) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     apply_theme();
     ImGui_ImplSDL3_InitForSDLRenderer(v.win, v.ren);
     ImGui_ImplSDLRenderer3_Init(v.ren);
@@ -153,7 +154,9 @@ int main(int argc, char** argv) {
     if (selftest > 0) {
         // headless self-test: (1) render-only frames must leave state_hash
         // untouched; (2) then run the sim and report frame time + RSS.
-        v.show_atlas = v.show_codex = true;
+        // exercise the heavy Console tab through the aux layer; SIMLAB_VCONSOLE
+        // picks the tab (0..4) for screenshots/debugging
+        v.open_console(std::getenv("SIMLAB_VCONSOLE") ? std::atoi(std::getenv("SIMLAB_VCONSOLE")) : 2);
         v.in_menu = false;
         const std::uint64_t h0 = world.state_hash();
         const bool dbg = std::getenv("SIMLAB_VDEBUG") != nullptr;
@@ -168,13 +171,12 @@ int main(int argc, char** argv) {
         if (std::getenv("SIMLAB_VCHRON")) {
             // repro: click rows of the Chronicle tab (Field Journal) with
             // real ImGui input
-            v.show_atlas = v.show_codex = false;
-            v.show_journal = true; v.journal_tab_req = 1;
+            v.open_console(0); v.journal_tab_req = 1;
             int c = 0;
             for (; c < 150 && v.cfeed.lines.size() < 3; ++c) { autonomous_cycle(world, &v.dstate); v.frame(1.0 / 60); }
             std::printf("chron: %zu lines after %d cycles\n", v.cfeed.lines.size(), c);
             ImGuiIO& io = ImGui::GetIO();
-            ImGuiWindow* cw = ImGui::FindWindowByName("Field Journal");
+            ImGuiWindow* cw = ImGui::FindWindowByName("Console");
             const ImVec2 wp = cw ? cw->Pos : ImVec2(10, v.win_h * 0.52f);
             std::printf("chron: window at %.0f,%.0f size %.0fx%.0f\n", wp.x, wp.y, cw ? cw->Size.x : 0.f, cw ? cw->Size.y : 0.f);
             auto click = [&](float x, float y, int n) {
@@ -186,10 +188,10 @@ int main(int argc, char** argv) {
                 for (int f = 0; f < 6; ++f) v.frame(1.0 / 60);
             };
             for (int k = 0; k < 8; ++k) {
-                click(wp.x + 90, wp.y + 64 + k * 19, k % 2 ? 2 : 1);
+                click(wp.x + 90, wp.y + 100 + k * 19, k % 2 ? 2 : 1);
                 std::printf("chron: row click %d ok selected=%llu\n", k, (unsigned long long)v.selected);
             }
-            for (int b = 0; b < 6; ++b) { click(wp.x + 20 + b * 62, wp.y + 38, 1); std::printf("chron: filter %d ok\n", b); }
+            for (int b = 0; b < 6; ++b) { click(wp.x + 20 + b * 62, wp.y + 74, 1); std::printf("chron: filter %d ok\n", b); }
             for (int f = 0; f < 30; ++f) { autonomous_cycle(world, &v.dstate); v.frame(1.0 / 60); }
             std::printf("chron: survived\n");
             return 0;
@@ -198,7 +200,7 @@ int main(int argc, char** argv) {
             // globe smoke test: orbit view, spin, render cost, dive back down
             if (!v.is_planet()) { std::printf("globe: not a planet world (set SIMLAB_VPLANET)\n"); return 3; }
             const std::uint64_t hg = world.state_hash();
-            v.show_atlas = v.show_codex = false;
+            v.console_tab = -1;
             v.enter_globe();
             if (std::getenv("SIMLAB_VGOD")) v.fog.set_mode(FogOfWar::Mode::GodEye);
             v.gview.radius = std::min(v.cam.sw, v.cam.sh) * 0.42;
@@ -248,7 +250,7 @@ int main(int argc, char** argv) {
         if (!shot.empty() && std::getenv("SIMLAB_VDEMO")) {
             // gameplay demo: let the world run, pin + possess a founder,
             // light a beacon and dream a blueprint, open the journal
-            v.show_atlas = v.show_codex = false;
+            v.console_tab = -1;
             const int cyc = std::atoi(std::getenv("SIMLAB_VDEMO"));
             for (int c = 0; c < cyc; ++c) { autonomous_cycle(world, &v.dstate); v.frames = 0; v.frame(1.0 / 60); }
             if (!v.pw.founders.empty()) {
@@ -260,7 +262,7 @@ int main(int argc, char** argv) {
                 }
                 if (v.pw.founders.size() > 1 && std::getenv("SIMLAB_VPOSSESS")) v.set_possess(v.pw.founders[1]);
             }
-            v.show_journal = !std::getenv("SIMLAB_VNOJOURNAL");
+            if (!std::getenv("SIMLAB_VNOJOURNAL")) v.open_console(0);
             if (const char* z = std::getenv("SIMLAB_VZOOM")) v.cam.zoom = float(std::atof(z));
             if (std::getenv("SIMLAB_VGOD")) v.fog.set_mode(FogOfWar::Mode::GodEye);
             if (const char* jt = std::getenv("SIMLAB_VTAB")) v.journal_tab_req = std::atoi(jt);
@@ -272,7 +274,7 @@ int main(int argc, char** argv) {
                         v.journal.lexicon.size(), (long long)v.journal.resonance, v.c_signs.size(), (unsigned long long)v.avatar);
             return 0;
         }
-        if (!shot.empty()) { v.show_atlas = v.show_codex = false; v.ui_dirty = true; v.shot_path = shot; v.frame(1.0 / 60); }
+        if (!shot.empty()) { if (!std::getenv("SIMLAB_VCONSOLE")) v.console_tab = -1; v.ui_dirty = true; v.shot_path = shot; v.frame(1.0 / 60); }
         const bool same = world.state_hash() == h0;
         // frame cost alone (the sim normally runs on its own thread)
         const auto t0 = std::chrono::steady_clock::now();
@@ -331,6 +333,8 @@ int main(int argc, char** argv) {
     v.running = false;
     if (v.sim_thread.joinable()) v.sim_thread.join();
     v.tex.clear();
+    for (auto& [k, t] : v.ui_art) if (t) SDL_DestroyTexture(t);
+    v.ui_art.clear();
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

@@ -864,7 +864,8 @@ namespace simlab_viewer {
         if (w.terrain.empty() || !mini_tex) return;
         const TerrainGrid& t = w.terrain;
         const float S = 180.f;
-        ImGui::SetNextWindowPos(ImVec2(float(win_w) - 10, float(win_h) - 10), ImGuiCond_Always, ImVec2(1, 1));
+        ImGui::SetNextWindowPos(ui_anchor_pos(UiAnchor::BottomRight, ImVec2(0, 0)),
+                                ImGuiCond_Always, ImVec2(1, 1));
         ImGui::Begin("##minimap", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
         const ImVec2 o = ImGui::GetCursorScreenPos();

@@ -157,7 +157,11 @@ inline void apply_theme() {
     c[ImGuiCol_Header] = ImVec4(0.36f, 0.26f, 0.14f, 0.8f);
     c[ImGuiCol_HeaderHovered] = ImVec4(0.52f, 0.38f, 0.18f, 0.8f);
     c[ImGuiCol_Tab] = ImVec4(0.25f, 0.19f, 0.12f, 1.0f);
+    c[ImGuiCol_TabHovered] = ImVec4(0.44f, 0.33f, 0.17f, 1.0f);
     c[ImGuiCol_TabSelected] = ImVec4(0.50f, 0.36f, 0.17f, 1.0f);
+    c[ImGuiCol_TabDimmed] = ImVec4(0.16f, 0.14f, 0.11f, 1.0f);
+    c[ImGuiCol_TabDimmedSelected] = ImVec4(0.38f, 0.27f, 0.14f, 1.0f);
+    c[ImGuiCol_NavHighlight] = ImVec4(0.90f, 0.70f, 0.30f, 0.9f);
     c[ImGuiCol_CheckMark] = ImVec4(0.90f, 0.70f, 0.30f, 1.0f);
     c[ImGuiCol_SliderGrab] = ImVec4(0.80f, 0.60f, 0.25f, 1.0f);
 }
@@ -234,9 +238,6 @@ struct Viewer {
     Vec2 drag_a{}, drag_b{};
 
 
-    bool show_journal = false;
-
-
     int journal_tab_req = -1;
 
 
@@ -269,7 +270,7 @@ struct Viewer {
     // All edits live in a viewer-side draft (`sp_def`); the World is only
     // touched by post()ed commands (define_species + spawn pack) on the sim
     // thread. Registry name lists are cached under the world lock.
-    bool show_species_studio = false;
+    // The editor itself renders as Console tab 3 (console_tab == 3).
     std::uint64_t sp_cache_tick = ~0ull;   // c_tick the name caches were built at
     std::vector<std::string> sp_species_names;
     std::vector<std::string> sp_mat_names;   // index + 1 == MaterialId
@@ -681,6 +682,7 @@ struct Viewer {
     };
     LabReadout lab_ro;
     std::vector<Ghost> c_mates;   // compatible-mate markers (pos+label+alpha)
+    // Cross-Breed Lab renders as Console tab 4 (console_tab == 4).
 
 
     SDL_Window* win = nullptr;
@@ -897,7 +899,9 @@ struct Viewer {
     bool show_badges = true, show_ticker = true;
 
 
-    bool show_atlas = false, show_codex = false, show_inspector = true;
+    // Atlas/Codex render as Console tabs 2/1; only the Inspector stays a
+    // separate floating window (it is contextual, tied to `selected`).
+    bool show_inspector = true;
 
 
     std::map<std::string, std::string> rosetta;
@@ -968,10 +972,10 @@ struct Viewer {
     SDL_Texture* aux_rt = nullptr;
 
 
-    float aux_rect[2][4] = {};
+    float aux_rect[1][4] = {};
 
         // x, y, w, h in window px (framebuffer space)
-    bool aux_ok[2] = {};
+    bool aux_ok[1] = {};
 
 
     // fog rebuild gates: bulk fog textures regenerate only when the flat
@@ -1482,6 +1486,63 @@ struct Viewer {
     void ui_menu() ;
 
 
+    // ---- pixel-art UI kit -------------------------------------------------
+    // PNGs exported from assets/ui-src/*.aseprite into data/ui/ (the folder
+    // the viewer already treats as its read-only content root, so Android's
+    // extracted assets/data works unchanged). Loaded lazily as SDL_Texture
+    // with SDL_SCALEMODE_NEAREST — missing files degrade to flat ImGui rects.
+    std::unordered_map<std::string, SDL_Texture*> ui_art;
+    SDL_Texture* ui_tex(const std::string& name);
+    void init_ui_art();
+    std::string ui_asset_path(const std::string& name) const;
+
+
+    // ---- responsive layout ---------------------------------------------------
+    // Every floating panel is placed through ui_anchor_pos() — no hardcoded
+    // pixel coordinates — so the HUD reflows on any window size. `pad` is the
+    // outer margin; the topbar (~40 px) is accounted for automatically.
+    enum class UiAnchor { TopLeft, TopCenter, TopRight, LeftCenter, Center,
+                          RightCenter, BottomLeft, BottomCenter, BottomRight };
+    static constexpr float kUiPad = 10.f;
+    static constexpr float kUiTopbar = 42.f;   // keep in sync with ui_topbar height
+    ImVec2 ui_anchor_pos(UiAnchor a, const ImVec2& sz, float pad = kUiPad) const {
+        const float W = float(win_w), H = float(win_h);
+        const float x0 = pad, xc = (W - sz.x) * 0.5f, x1 = W - pad - sz.x;
+        const float y0 = pad + kUiTopbar, yc = (H - sz.y) * 0.5f, y1 = H - pad - sz.y;
+        switch (a) {
+            case UiAnchor::TopLeft:      return ImVec2(x0, y0);
+            case UiAnchor::TopCenter:    return ImVec2(xc, y0);
+            case UiAnchor::TopRight:     return ImVec2(x1, y0);
+            case UiAnchor::LeftCenter:   return ImVec2(x0, yc);
+            case UiAnchor::Center:       return ImVec2(xc, yc);
+            case UiAnchor::RightCenter:  return ImVec2(x1, yc);
+            case UiAnchor::BottomLeft:   return ImVec2(x0, y1);
+            case UiAnchor::BottomCenter: return ImVec2(xc, y1);
+            case UiAnchor::BottomRight:  return ImVec2(x1, y1);
+        }
+        return ImVec2(x0, y0);
+    }
+    // clamp a desired panel size into the usable area (pad on all sides)
+    ImVec2 ui_fit_size(float w, float h, float max_frac_w = 0.62f,
+                       float max_frac_h = 0.86f) const {
+        return ImVec2(std::clamp(w, 240.f, float(win_w) * max_frac_w),
+                      std::clamp(h, 200.f, float(win_h) * max_frac_h - kUiTopbar));
+    }
+
+    // ---- Console: single tabbed host for the info panels ---------------------
+    // Replaces six floating windows (journal/codex/atlas/studio/lab used to be
+    // separate). console_tab < 0 = closed; 0..4 = Journal|Codex|Atlas|Studio|Lab.
+    int console_tab = -1;
+    int console_tab_req = -1;    // one-shot: select tab next time console opens
+    void ui_console();
+    void ui_journal_body();
+    void ui_codex_body();
+    void ui_atlas_body();
+    void ui_species_studio_body();
+    void ui_lab_body();
+    void open_console(int tab);
+
+
 
     // ---- player agency: Resonance powers + Possess Avatar ----------------------
     // Every power writes AGENT KNOWLEDGE only (beliefs / memory engrams of
@@ -1691,9 +1752,7 @@ struct Viewer {
 
 
     // ---- Field Journal: Rosetta lexicon, chronicle, legends, notes ------------
-    void ui_journal() ;
-
-
+    // Rendered as Console tab 0 (ui_journal_body, declared with the Console).
     void ui_word_editor() ;
 
 
@@ -1704,7 +1763,12 @@ struct Viewer {
     void build_species_studio() ;
 
 
-    void ui_species_studio() ;
+    // Renders as Console tab 3 (ui_species_studio_body, declared with Console).
+
+
+    // Cross-Breed Lab readout rebuild runs under the world lock;
+    // ui_lab_body renders caches as Console tab 4 (declared with Console).
+    void build_lab_readout() ;
 
 
 
@@ -1737,10 +1801,6 @@ struct Viewer {
 
 
 
-    void ui_atlas() ;
-
-
-
     // Chronicle & Rosetta codex: the engine's codex text + the player's own
     // decipherment notes (saved beside the binary; never written to World)
     void load_rosetta() ;
@@ -1752,7 +1812,7 @@ struct Viewer {
     void build_codex() ;
 
 
-    void ui_codex() ;
+    // Renders as Console tab 1 (ui_codex_body, declared with the Console).
 
 
 

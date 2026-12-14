@@ -90,8 +90,11 @@ struct LlamaApi {
                 "libgomp.so.1", "libggml-base.so.1", "libggml-cpu.so.1",
                 "libggml.so.1",
 #ifdef _WIN32
-                "libomp.dll", "libggml.dll", "libggml-base.dll",
-                "libggml-cpu.dll", "ggml.dll", "ggml-base.dll",
+                // dependency order matters: LoadLibraryA does NOT search a
+                // dll's own directory for its imports, so ggml-base (dep of
+                // ggml) and libomp (dep of ggml-base) must be mapped first.
+                "libomp.dll", "libggml-base.dll", "libggml.dll",
+                "libggml-cpu.dll", "ggml-base.dll", "ggml.dll",
                 "ggml-cpu.dll",
 #endif
             };
